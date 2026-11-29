@@ -116,9 +116,15 @@ def test_log_manager_collects_and_writes_scalars(monkeypatch, tmp_path):
         log_gpu_memory=True,
     )
     manager.tb_logger = SimpleNamespace(
-        add_scalar=lambda key, value, step: tb_scalars.append((key, value, step)),
         flush=lambda: tb_scalars.append(("flush", 0, 0)),
         close=lambda: tb_scalars.append(("close", 0, 0)),
+    )
+    monkeypatch.setattr(
+        log_manager_mod.runtime,
+        "append_summary_scalars",
+        lambda writer, scalars, step: tb_scalars.extend(
+            (key, value, step) for key, value in scalars.items()
+        ),
     )
     row = manager.append(
         {
