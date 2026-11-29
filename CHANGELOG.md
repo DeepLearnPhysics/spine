@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
-- Route utility-script progress bars to stdout and load a valid producer when
+- Route utility-script progress bars and filter scan progress to stdout and load a valid producer when
   updating LArCV run IDs, rather than treating the event index as a producer ID.
 - Reject failed LArCV reads/writes, empty source lists and unreadable first events;
   preserve tree-name suffixes and input paths when deriving output names.
