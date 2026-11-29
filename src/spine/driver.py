@@ -897,11 +897,7 @@ class Driver:
             and getattr(self.model, "resume_training", False)
             and os.path.isfile(log_path)
         ):
-            suffix = ".interrupted-" + uuid.uuid4().hex
-            os.replace(log_path, log_path + suffix)
-            timing_path = os.path.splitext(log_path)[0] + ".timing.csv"
-            if os.path.isfile(timing_path):
-                os.replace(timing_path, timing_path + suffix)
+            os.replace(log_path, log_path + ".interrupted-" + uuid.uuid4().hex)
         tb_dir = os.path.join(self.log_dir, "tensorboard")
         self.log_manager = LogManager(
             log_path,
@@ -1084,7 +1080,6 @@ class Driver:
                 start_iteration,
                 start_iteration if stop_before_training else stop_iteration,
             ):
-                loop_start = time.perf_counter()
                 # Let I/O prepare loader state, if using a loader.
                 self.io.prepare_iteration(iteration)
 
@@ -1098,9 +1093,7 @@ class Driver:
 
                 # Process one batch/entry of data
                 entry = None if self.io.has_loader else iteration
-                process_start = time.perf_counter()
                 data = self.process(entry=entry, iteration=iteration, epoch=epoch)
-                processing_time = time.perf_counter() - process_start
 
                 # Allow for the small floating-point error in fractional epoch
                 # counters without tying scheduler cadence to checkpointing.
@@ -1167,7 +1160,6 @@ class Driver:
                         )
 
                 # Log the output
-                logging_start = time.perf_counter()
                 self.log(
                     data,
                     tstamp,
@@ -1175,8 +1167,6 @@ class Driver:
                     epoch,
                     stdout=not should_checkpoint,
                 )
-
-                logging_time = time.perf_counter() - logging_start
 
                 # A pause can arrive after the checkpoint decision, including
                 # during logging. Save this iteration before taking that exit.
@@ -1193,21 +1183,6 @@ class Driver:
 
                 # Release the memory for the next iteration
                 data = None
-
-                # Include loader preparation, metric reduction, control polling,
-                # checkpoints and logging in full-loop accounting. Keep the
-                # historical process-only timer unchanged in the main CSV.
-                total_time = time.perf_counter() - loop_start
-                self.log_manager.append_timing(
-                    {
-                        "iter": iteration,
-                        "epoch": epoch,
-                        "iteration_total_time": total_time,
-                        "processing_time": processing_time,
-                        "logging_time": logging_time,
-                        "other_time": total_time - processing_time - logging_time,
-                    }
-                )
 
                 if self._pending_validation:
                     outcome = "paused"

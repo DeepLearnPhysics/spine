@@ -81,9 +81,7 @@ def driver(tmp_path, monkeypatch, *, start=0, limit=10, scheduled=False, early=F
         dataset_provenance=lambda: {},
         close=Mock(),
     )
-    drv.log_manager = SimpleNamespace(
-        append_timing=Mock(), append_tensorboard=Mock(), close=Mock()
-    )
+    drv.log_manager = SimpleNamespace(append_tensorboard=Mock(), close=Mock())
     drv.watch = StopwatchManager()
     drv.initialize_log = Mock()
     drv.reduce_training_metrics = Mock()
@@ -553,7 +551,3 @@ def test_pause_during_logging_saves_current_iteration(
         == pause_iteration + 1
     )
     assert drv.validation.run.call_count == (checkpoint != "none")
-    timing = drv.log_manager.append_timing.call_args.args[0]
-    assert timing["iter"] == pause_iteration
-    assert timing["iteration_total_time"] >= timing["logging_time"]
-    assert timing["other_time"] >= 0

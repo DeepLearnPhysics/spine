@@ -67,25 +67,6 @@ class LogManager:
             tensorboard, tensorboard_dir
         )
         self.log_gpu_memory = log_gpu_memory
-        self.timing_logger = None
-        self._timing_path = os.path.splitext(file_name)[0] + ".timing.csv"
-        self._timing_overwrite = overwrite
-        self._timing_buffer_size = buffer_size
-
-    def append_timing(self, row: Mapping[str, Any]) -> None:
-        """Record a completed loop iteration, after its ordinary logging.
-
-        This separate CSV avoids reporting the preceding iteration's logging
-        cost against the current step. The timing record's own write and final
-        logger cleanup are outside the measured interval.
-        """
-        if self.timing_logger is None:
-            self.timing_logger = CSVLogger(
-                self._timing_path,
-                overwrite=self._timing_overwrite,
-                buffer_size=self._timing_buffer_size,
-            )
-        self.timing_logger.append(row)
 
     @staticmethod
     def initialize_tensorboard_logger(
@@ -624,8 +605,6 @@ class LogManager:
     def close(self) -> None:
         """Flush and close all owned logging backends."""
         self.csv_logger.close()
-        if self.timing_logger is not None:
-            self.timing_logger.close()
         if self.tb_logger is not None:
             self.tb_logger.flush()
             self.tb_logger.close()
