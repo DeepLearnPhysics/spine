@@ -199,3 +199,118 @@ def test_main_reports_missing_output_file(tmp_path):
     )
 
     assert output_list.read_text(encoding="utf-8").strip() == str(source_path)
+
+
+def test_requested_hdf5_events_are_filtered(tmp_path, capsys):
+    module = load_output_check_valid_module()
+    source = tmp_path / "input.h5"
+    make_events_file(source, 2)
+    with h5py.File(source, "a") as stream:
+        stream.create_dataset("run_info", data=np.array([[1, 2, 3], [4, 5, 6]]))
+    destination = tmp_path / "outputs"
+    destination.mkdir()
+    make_events_file(destination / "input_spine.h5", 1)
+    events = tmp_path / "events.txt"
+    events.write_text("4 5 6\n")
+    bad = tmp_path / "bad.txt"
+    module.main(
+        [str(source)],
+        None,
+        str(bad),
+        str(destination),
+        "spine",
+        str(events),
+        None,
+        False,
+    )
+    assert bad.read_text() == ""
+    output = capsys.readouterr()
+    assert "100%" in output.out
+    assert output.err == ""
+
+
+def test_root_output_event_list_uses_root_counter(tmp_path, monkeypatch):
+    module = load_output_check_valid_module()
+    source = tmp_path / "input.h5"
+    make_events_file(source, 1)
+    with h5py.File(source, "a") as stream:
+        stream.create_dataset("run_info", data=np.array([[1, 2, 3]]))
+    (tmp_path / "input_spine.root").write_bytes(b"ROOT placeholder")
+    events = tmp_path / "events.txt"
+    events.write_text("1 2 3\n")
+    checked = []
+    monkeypatch.setattr(
+        module, "get_num_entries", lambda path, **_: checked.append(path) or 1
+    )
+    bad = tmp_path / "bad.txt"
+    module.main(
+        [str(source)], None, str(bad), str(tmp_path), "spine", str(events), None, True
+    )
+    assert bad.read_text() == ""
+    assert checked == [str(tmp_path / "input_spine.root")]
+
+
+def test_root_metadata_is_not_selected_as_event_tree():
+    from types import SimpleNamespace
+
+    module = load_output_check_valid_module()
+    root = SimpleNamespace(
+        GetListOfKeys=lambda: [
+            SimpleNamespace(GetName=lambda: "metadata"),
+            SimpleNamespace(GetName=lambda: "particle_p_tree"),
+        ]
+    )
+    assert module.get_root_tree_key(root) == "particle_p_tree"
+
+
+def test_root_event_tree_explicit_and_missing():
+    from types import SimpleNamespace
+
+    import pytest
+
+    module = load_output_check_valid_module()
+    root = SimpleNamespace(GetListOfKeys=lambda: [])
+    assert module.get_root_tree_key(root, "particle_p") == "particle_p_tree"
+    with pytest.raises(ValueError, match="No LArCV trees"):
+        module.get_root_tree_key(root)
+
+
+def test_root_event_selection_and_read_failure(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    module = load_output_check_valid_module()
+    branch = SimpleNamespace(run=lambda: 1, subrun=lambda: 2, event=lambda: 3)
+    tree = SimpleNamespace(
+        GetEntries=lambda: 1, GetEntry=lambda _: 1, particle_tree_p_branch=branch
+    )
+    root = SimpleNamespace(
+        particle_tree_p_tree=tree,
+        Close=lambda: None,
+        GetListOfKeys=lambda: [SimpleNamespace(GetName=lambda: "particle_tree_p_tree")],
+    )
+    monkeypatch.setattr(module, "TFile", lambda *_: root)
+    monkeypatch.setattr(module, "larcv", object())
+    assert module.get_num_entries("input.root") == 1
+    source = tmp_path / "input.root"
+    source.touch()
+    make_events_file(tmp_path / "input_spine.h5", 0)
+    events = tmp_path / "events.txt"
+    events.write_text("1 2 3\n")
+    bad = tmp_path / "bad.txt"
+    args = (
+        [str(source)],
+        None,
+        str(bad),
+        str(tmp_path),
+        "spine",
+        str(events),
+        None,
+        False,
+    )
+    module.main(*args)
+    assert bad.read_text().strip() == str(source)
+    tree.GetEntry = lambda _: 0
+    with pytest.raises(ValueError, match="Could not read"):
+        module.main(*args)

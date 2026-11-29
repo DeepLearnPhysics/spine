@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from collections.abc import Sequence
 
 import h5py
@@ -46,6 +47,20 @@ def require_root_larcv() -> None:
         )
 
 
+def get_root_tree_key(root_file, tree_name=None):
+    """Choose an event tree rather than a metadata object from a ROOT file."""
+    if tree_name is not None:
+        return f"{tree_name}_tree"
+    keys = [
+        key.GetName()
+        for key in root_file.GetListOfKeys()
+        if key.GetName().endswith("_tree")
+    ]
+    if not keys:
+        raise ValueError("No LArCV trees found in the input file.")
+    return keys[0]
+
+
 def get_num_entries(file_path: str, tree_name: str | None = None) -> int:
     """Return the number of entries stored in one input or output file.
 
@@ -65,10 +80,7 @@ def get_num_entries(file_path: str, tree_name: str | None = None) -> int:
     if larcv_input:
         require_root_larcv()
         f = TFile(file_path, "r")
-        if tree_name is None:
-            key = [key.GetName() for key in f.GetListOfKeys()][0]
-        else:
-            key = f"{tree_name}_tree"
+        key = get_root_tree_key(f, tree_name)
         num_entries = getattr(f, key).GetEntries()
         f.Close()
         return num_entries
@@ -236,7 +248,7 @@ def main(
     # Loop over the list of files in the input
     print("\nChecking existence and completeness of output files.")
     miss_list, inc_list = [], []
-    for file_path in tqdm(source):
+    for file_path in tqdm(source, file=sys.stdout):
         # Find the base name of the input file (without extension)
         base = os.path.basename(file_path)
         stem, _ = os.path.splitext(base)
@@ -260,7 +272,7 @@ def main(
                 out_file.write(f"{file_path}\n")
                 inc_list.append(file_path)
                 continue
-            if is_valid is True:
+            if is_valid is True and requested_events is None:
                 continue
 
         # Legacy fallback: compare expected and actual entry counts.
@@ -283,14 +295,12 @@ def main(
             if larcv_input:
                 require_root_larcv()
                 f = TFile(file_path, "r")
-                if tree_name is None:
-                    key = [key.GetName() for key in f.GetListOfKeys()][0]
-                else:
-                    key = f"{tree_name}_tree"
-                key_b = key.replace("_tree", "_branch")
+                key = get_root_tree_key(f, tree_name)
+                key_b = key.removesuffix("_tree") + "_branch"
                 tree = getattr(f, key)
                 for i in range(tree.GetEntries()):
-                    tree.GetEntry(i)
+                    if tree.GetEntry(i) <= 0:
+                        raise ValueError(f"Could not read entry {i} of {file_path}")
                     branch = getattr(tree, key_b)
                     run, subrun, event = branch.run(), branch.subrun(), branch.event()
                     if (run, subrun, event) in requested_events:
@@ -299,14 +309,14 @@ def main(
             else:
                 with h5py.File(file_path) as f:
                     for run, subrun, event in f["run_info"]:
-                        check_list.append((run, subrun, event))
+                        if (run, subrun, event) in requested_events:
+                            check_list.append((run, subrun, event))
 
             # Check that the events which should appear are present
-            with h5py.File(out_path) as f:
-                if len(f["events"]) != len(check_list):
-                    tqdm.write(f"- Incomplete: {out_base}")
-                    out_file.write(f"{file_path}\n")
-                    inc_list.append(file_path)
+            if get_num_entries(out_path, tree_name=tree_name) != len(check_list):
+                tqdm.write(f"- Incomplete: {out_base}")
+                out_file.write(f"{file_path}\n")
+                inc_list.append(file_path)
 
     num_miss = len(miss_list)
     num_inc = len(inc_list)

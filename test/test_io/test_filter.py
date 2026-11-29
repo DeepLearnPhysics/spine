@@ -1111,7 +1111,9 @@ def test_scan_progress_reports_completion_order_heartbeat_and_reuse(
     )
     assert [result["source"] for result in results] == [str(p) for p in sources]
     assert [result["reused"] for result in results] == [False, True]
-    output = capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    output = captured.out
     assert "Scanning 2 files with 2 workers" in output
     assert "0/2 files (0.0%)" in output
     assert "waiting for workers" in output
@@ -1151,6 +1153,9 @@ def test_scan_progress_reports_failure(tmp_path, fake_backend, monkeypatch, caps
             cache_dir=tmp_path / "cache",
             progress=True,
         )
-    output = capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "Scanning 1 files" in captured.out
+    assert "FAILED" not in captured.out
+    output = captured.err
     assert "0/1 files (0.0%)" in output
     assert "FAILED: " + str(source) in output

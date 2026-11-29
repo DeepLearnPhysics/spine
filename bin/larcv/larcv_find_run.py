@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 
 from larcv import larcv  # pylint: disable=W0611
@@ -43,7 +44,7 @@ def main(
     # Loop over the list of files in the input
     print(f"\nLooking for run {run_number} in {len(source)} files:")
     run_files = []
-    for file_path in tqdm(source):
+    for file_path in tqdm(source, file=sys.stdout):
         # Get the tree to get the number of entries from
         f = TFile(file_path, "r")
         key = get_tree_key(f, tree_name)
@@ -51,7 +52,9 @@ def main(
 
         # Check the run number of the first entry in the file
         tree = get_tree(f, key)
-        tree.GetEntry(0)
+        if tree.GetEntries() == 0 or tree.GetEntry(0) <= 0:
+            f.Close()
+            raise ValueError(f"Cannot read the first event of {file_path}")
         run = getattr(tree, branch_key).run()
         f.Close()
 

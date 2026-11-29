@@ -30,3 +30,6 @@ match the examples below.
 
 Every Python utility supports `--help`. The functions above the CLI wrappers
 are also importable for programmatic use and carry type annotations.
+
+Progress bars and ordinary status output from these utilities go to stdout.
+Python exceptions and command-line usage errors remain on stderr.

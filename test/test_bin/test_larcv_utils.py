@@ -80,3 +80,25 @@ def test_tree_lookup_uses_larcv_tree_names_and_typed_attributes():
     assert (
         module.get_tree(root_file, "sparse3d_reco_tree") is root_file.sparse3d_reco_tree
     )
+
+
+def test_source_list_ignores_blank_lines_and_rejects_empty_lists(tmp_path):
+    module = load_larcv_utils()
+    path = tmp_path / "files.txt"
+    path.write_text("\n a.root \n\nb.root\n")
+    assert module.resolve_sources(None, str(path)) == ["a.root", "b.root"]
+    path.write_text("\n \n")
+    with pytest.raises(ValueError, match="empty"):
+        module.resolve_sources(None, str(path))
+
+
+def test_tree_helpers_handle_missing_trees_and_embedded_tree_word():
+    module = load_larcv_utils()
+    assert (
+        module.get_branch_key("particle_tree_maker_tree")
+        == "particle_tree_maker_branch"
+    )
+    root = FakeFile()
+    root.keys = []
+    with pytest.raises(ValueError, match="No LArCV trees"):
+        module.get_tree_key(root)

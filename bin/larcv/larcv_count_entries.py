@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 
 from larcv import larcv  # pylint: disable=W0611
@@ -34,7 +35,7 @@ def main(
     # Loop over the list of files in the input
     total_entries = 0
     print(f"\nCounting entries in {len(source)} file(s):")
-    for file_path in tqdm(source):
+    for file_path in tqdm(source, file=sys.stdout):
         # Get the tree to get the number of entries from
         f = TFile(file_path, "r")
         key = get_tree_key(f, tree_name)
