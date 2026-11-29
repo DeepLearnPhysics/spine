@@ -2126,3 +2126,39 @@ def test_log_requires_initialized_log_manager():
     drv.log_step = 1
     with pytest.raises(RuntimeError, match="log manager"):
         drv.log_stdout({"index": 0}, "2026-01-01 00:00:00", iteration=0)
+
+
+@pytest.mark.parametrize("iteration", [0, 28125])
+@pytest.mark.parametrize("distributed", [False, True])
+def test_resume_preserves_colliding_training_logs(tmp_path, iteration, distributed):
+    drv = bare_driver()
+    drv.builder = None
+    drv.model = SimpleNamespace(
+        start_iteration=iteration,
+        train=True,
+        distributed=distributed,
+        resume_training=True,
+    )
+    drv.rank = 2
+    drv.log_dir = str(tmp_path)
+    drv.prefix_log = False
+    drv.overwrite_log = False
+    drv.csv_buffer_size = 1
+    drv.tensorboard_cfg = None
+    suffix = "_proc2" if distributed else ""
+    path = tmp_path / f"train{suffix}_log-{iteration:07d}.csv"
+    other = tmp_path / "unrelated.csv"
+    other.write_text("unchanged")
+    for text in ["first attempt\n", "second attempt\n"]:
+        path.write_text(text)
+        drv.initialize_log()
+        drv.log_manager.close()
+    assert sorted(
+        p.read_text() for p in tmp_path.glob(path.name + ".interrupted-*")
+    ) == ["first attempt\n", "second attempt\n"]
+    assert other.read_text() == "unchanged"
+    drv.model.resume_training = False
+    path.write_text("must not overwrite")
+    with pytest.raises(FileExistsError):
+        drv.initialize_log()
+    assert path.read_text() == "must not overwrite"

@@ -16,6 +16,7 @@ import os
 import platform
 import random
 import time
+import uuid
 import warnings
 from collections.abc import Mapping
 from copy import deepcopy
@@ -887,6 +888,16 @@ class Driver:
 
         # Initialize the log
         log_path = os.path.join(self.log_dir, log_name)
+        # A retry may restore an older checkpoint and revisit an existing log
+        # boundary. Keep the abandoned segment, never append duplicate steps or
+        # overwrite its history. Each distributed rank owns its own filename.
+        if (
+            self.model is not None
+            and getattr(self.model, "train", False)
+            and getattr(self.model, "resume_training", False)
+            and os.path.isfile(log_path)
+        ):
+            os.replace(log_path, log_path + ".interrupted-" + uuid.uuid4().hex)
         tb_dir = os.path.join(self.log_dir, "tensorboard")
         self.log_manager = LogManager(
             log_path,
