@@ -236,13 +236,17 @@ class LogManager:
         if self.tb_logger is None:
             return
 
+        scalars = {}
         for key, value in log_row.items():
             if key == "iter":
                 continue
             if isinstance(value, bool):
-                self.tb_logger.add_scalar(key, int(value), iteration)
+                scalars[key] = int(value)
             elif isinstance(value, (int, float, np.integer, np.floating)):
-                self.tb_logger.add_scalar(key, float(value), iteration)
+                scalars[key] = float(value)
+
+        if scalars:
+            runtime.append_summary_scalars(self.tb_logger, scalars, iteration)
 
     @staticmethod
     def stdout_table_width(distributed: bool = False) -> int:

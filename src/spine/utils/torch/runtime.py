@@ -33,6 +33,7 @@ __all__ = [
     "restore_rng_state",
     "require_torch",
     "create_summary_writer",
+    "append_summary_scalars",
 ]
 
 
@@ -383,3 +384,27 @@ def create_summary_writer(log_dir, **kwargs):
         ) from exc
 
     return summary_writer_cls(log_dir=log_dir, **kwargs)
+
+
+def append_summary_scalars(writer, scalars, iteration):
+    """Enqueue all scalars for one iteration as a single TensorBoard event.
+
+    Preserve PyTorch's scalar encoding and tag normalization, but avoid one
+    bounded-queue insertion per metric. On slow filesystems, individual events
+    can fill that queue and block the training loop for every scalar.
+
+    Parameters
+    ----------
+    writer : torch.utils.tensorboard.SummaryWriter
+        Open summary writer receiving the event.
+    scalars : Mapping[str, float]
+        Scalar tags and values for this iteration.
+    iteration : int
+        Global step associated with every scalar in the event.
+    """
+    summary_module = import_module("torch.utils.tensorboard.summary")
+    summary = summary_module.Summary()
+    for tag, value in scalars.items():
+        summary.value.extend(summary_module.scalar(tag, value).value)
+    if summary.value:
+        writer.file_writer.add_summary(summary, iteration)
