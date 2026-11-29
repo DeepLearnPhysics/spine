@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -62,7 +63,7 @@ def main(
 
         # Loop over the entries in the file
         num_entries = get_tree(f, tree_keys[0]).GetEntries()
-        for entry in tqdm(range(num_entries)):
+        for entry in tqdm(range(num_entries), file=sys.stdout):
             # Write the entry number
             out_file.write(f"{entry}")
 
@@ -70,7 +71,10 @@ def main(
             for tree_key, tree_branch in zip(tree_keys, branch_keys):
                 # Get the tree entry
                 tree = get_tree(f, tree_key)
-                tree.GetEntry(entry)
+                if tree.GetEntry(entry) <= 0:
+                    raise ValueError(
+                        f"Could not read {tree_key} entry {entry} in {file_path}"
+                    )
 
                 # Get the branch size
                 branch = getattr(tree, tree_branch)

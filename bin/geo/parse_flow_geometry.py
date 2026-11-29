@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import re
+from pathlib import Path
 from typing import Any
 
 import h5py
@@ -381,7 +382,9 @@ def main(
 
         # Write the YAML to file
         output_path = (
-            output if output is not None else source.replace(".hdf5", "_geometry.yaml")
+            output
+            if output is not None
+            else str(Path(source).with_name(Path(source).stem + "_geometry.yaml"))
         )
         with open(output_path, "w", encoding="utf-8") as fout:
             yaml.dump(geometry_yaml, fout, default_flow_style=None, sort_keys=False)

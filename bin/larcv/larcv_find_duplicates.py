@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 
 import numpy as np
@@ -46,7 +47,7 @@ def main(
     # Loop over the list of files in the input
     print(f"\nGathering information from {len(source)} files:")
     values = np.empty((len(source), 4), dtype=int)
-    for idx, file_path in enumerate(tqdm(source)):
+    for idx, file_path in enumerate(tqdm(source, file=sys.stdout)):
         # Get the tree to get the number of entries from
         f = TFile(file_path, "r")
         key = get_tree_key(f, tree_name)
@@ -57,7 +58,9 @@ def main(
         num_entries = tree.GetEntries()
 
         # Get the event information of the first entry in the file
-        tree.GetEntry(0)
+        if tree.GetEntries() == 0 or tree.GetEntry(0) <= 0:
+            f.Close()
+            raise ValueError(f"Cannot read the first event of {file_path}")
         branch = getattr(tree, branch_key)
         run, subrun, event = branch.run(), branch.subrun(), branch.event()
 
@@ -71,7 +74,7 @@ def main(
         values, axis=0, return_inverse=True, return_counts=True
     )
     duplicate_files = []
-    for idx in tqdm(np.where(counts > 1)[0]):
+    for idx in tqdm(np.where(counts > 1)[0], file=sys.stdout):
         # Build a file mask for this class of duplicates
         index = np.where(inverse == idx)[0]
 

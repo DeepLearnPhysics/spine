@@ -31,3 +31,24 @@ def test_flow_extract_version_keeps_existing_decimal_tag_behavior():
     assert module.extract_version("mr6-5") == 6.5
     assert module.extract_version(dune_tag) == 3
     assert module.extract_version("untagged", fallback=7) == 7
+
+
+def test_flow_h5_default_output_does_not_overwrite_input(tmp_path, monkeypatch):
+    import h5py
+
+    module = load_script(Path("bin/geo/parse_flow_geometry.py"))
+    source = tmp_path / "geometry.h5"
+    with h5py.File(source, "w") as stream:
+        info = stream.create_group("geometry_info")
+        info.attrs["class_version"] = 1
+        info.attrs["crs_geometry_file"] = "ndlar_flow.yaml"
+    before = source.read_bytes()
+    monkeypatch.setattr(
+        module,
+        "extract_tpc_geometry",
+        lambda _: {"dimensions": [], "module_ids": [], "positions": []},
+    )
+    monkeypatch.setattr(module, "extract_optical_geometry", lambda *_: None)
+    module.main(str(source), "v1")
+    assert source.read_bytes() == before
+    assert (tmp_path / "geometry_geometry.yaml").exists()

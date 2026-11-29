@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+- Route utility-script progress bars to stdout and load a valid producer when
+  updating LArCV run IDs, rather than treating the event index as a producer ID.
+- Reject failed LArCV reads/writes, empty source lists and unreadable first events;
+  preserve tree-name suffixes and input paths when deriving output names.
+- Honor HDF5 event-list selections and ROOT output types in output validation,
+  and avoid selecting ROOT metadata objects as event trees.
+- Derive geometry output names safely for alternative input-file extensions.
+
 ## [1.5.7] - 2026-11-29
 
 ### Fixed
