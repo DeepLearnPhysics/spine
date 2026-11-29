@@ -947,8 +947,12 @@ class ValidationManager:
             log_name = self.io.format_log_name(log_name, log_dir)
         path = os.path.join(log_dir, log_name)
 
-        # Retain partial logs for diagnosis; a new pass starts at batch zero
-        if retry and os.path.exists(path):
+        # Retain logs from interrupted or abandoned attempts. A checkpoint rollback
+        # can revisit later validation boundaries even without resume_pending.
+        replay = retry or getattr(
+            getattr(self, "model", None), "resume_training", False
+        )
+        if replay and os.path.exists(path):
             os.replace(path, path + ".interrupted-" + uuid.uuid4().hex)
 
         return LogManager(

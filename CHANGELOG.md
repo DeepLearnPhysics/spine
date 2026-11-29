@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- Archive colliding training and validation CSV segments during checkpoint
+  recovery, including initial-checkpoint retries and later validation replay.
+
 ## [1.5.5] - 2026-11-28
 
 ### Fixed
