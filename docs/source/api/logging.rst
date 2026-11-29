@@ -36,6 +36,40 @@ elapsed time: iteration timers exclude the subsequent logging work.
 Under an external launcher such as torchrun, the CLI banner and startup
 header are printed only by global rank zero. Warnings and errors remain visible.
 
+Iteration timing and TensorBoard
+--------------------------------
+
+TensorBoard scalars for each iteration share one event. Every scalar and step
+is retained, while fewer queue insertions reduce backpressure on slow storage.
+
+The historical ``iteration_time`` in the metric CSV and stdout measures
+``Driver.process`` only. For end-to-end throughput, ``Driver.run`` also writes
+one completed-step record per rank to a sibling ``*.timing.csv`` file (for
+example, ``train_proc2_log-0000000.timing.csv``). Its columns are in seconds:
+
+* ``iteration_total_time``: elapsed loop time from before loader preparation
+  through processing, checkpoint/control work, ordinary logging, the final pause
+  check, and release of the batch.
+* ``processing_time``: time spent in ``Driver.process``.
+* ``logging_time``: time spent in the ordinary ``Driver.log`` call, including
+  scalar collection, CSV writing, TensorBoard enqueueing/backpressure, and
+  stdout output and its distributed collectives when emitted there.
+* ``other_time``: total minus processing and logging. This includes loader
+  preparation, metric reduction, control polling, scheduler updates, checkpoint
+  saving and validation (including their own logging).
+
+``iter`` and ``epoch`` identify the completed step. Timing uses a monotonic wall
+clock and introduces no GPU synchronization. The final completed iteration is
+recorded even when it pauses or stops training; an interrupted/failed iteration
+has no completed-step record. Existing process-only metrics keep their meaning.
+Resumed runs preserve timing segments alongside their interrupted metric logs.
+
+These records are CSV-only: emitting them to TensorBoard would add a new queue
+wait outside the interval they measure. Writing the timing record itself, loop
+exit messages, startup/initial validation, and final cleanup are excluded.
+Thus the total captures training-loop overhead, not the entire allocation's
+runtime. The timing CSV uses the configured CSV buffering policy.
+
 .. currentmodule:: spine.logging
 
 .. autosummary::

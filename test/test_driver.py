@@ -121,6 +121,7 @@ class FakeLoader:
 def bare_driver() -> Driver:
     """Construct a Driver instance without running its initializer."""
     drv = object.__new__(Driver)
+    drv.log_manager = SimpleNamespace(append_timing=lambda row: None)
     drv.watch = FakeWatchManager()
     drv.watch.initialize("iteration")
     drv.tensorboard_cfg = None
@@ -197,7 +198,9 @@ def test_initial_checkpoint_precedes_training_and_preserves_best(initial, resume
         close=lambda: None,
     )
     drv.log_manager = SimpleNamespace(
-        append_tensorboard=lambda *_: None, close=lambda: None
+        append_timing=lambda row: None,
+        append_tensorboard=lambda *_: None,
+        close=lambda: None,
     )
     drv.initialize_log = lambda: None
     drv.log_stdout = lambda *_: None
@@ -1307,7 +1310,7 @@ def test_process_dispatches_columnar_analysis():
     assert calls == ["columnar", "write"]
 
 
-def test_run_loop_resets_loader_logs_and_closes():
+def test_run_loop_resets_loader_logs_and_closes(monkeypatch):
     """run should iterate requested entries and close output resources."""
     drv = bare_driver()
     drv.iterations = 3
@@ -1320,7 +1323,9 @@ def test_run_loop_resets_loader_logs_and_closes():
     drv.validation = None
     drv.distributed = True
     drv.ana = SimpleNamespace(close=lambda: calls.append("ana_close"))
-    drv.log_manager = SimpleNamespace(close=lambda: calls.append("log_close"))
+    drv.log_manager = SimpleNamespace(
+        append_timing=lambda row: None, close=lambda: calls.append("log_close")
+    )
     calls: list[object] = []
     sampler_epochs: list[int] = []
     drv.io = SimpleNamespace(
@@ -1339,7 +1344,36 @@ def test_run_loop_resets_loader_logs_and_closes():
         ("log", data["index"], iteration, epoch)
     )
 
+    clock = [0.0]
+    timings = []
+    monkeypatch.setattr(driver_mod.time, "perf_counter", lambda: clock[0])
+    drv.log_manager.append_timing = lambda row: timings.append(dict(row))
+    prepare, process, log = drv.io.prepare_iteration, drv.process, drv.log
+
+    def timed_prepare(iteration):
+        clock[0] += 1.0
+        return prepare(iteration)
+
+    def timed_process(**kwargs):
+        clock[0] += 5.0
+        return process(**kwargs)
+
+    def slow_log(*args, **kwargs):
+        # Simulate a blocked event-writer queue without sleeping in the test.
+        clock[0] += 20.0
+        return log(*args, **kwargs)
+
+    drv.io.prepare_iteration = timed_prepare
+    drv.process = timed_process
+    drv.log = slow_log
     drv.run()
+
+    assert [row["iter"] for row in timings] == [1, 2]
+    for row in timings:
+        assert row["iteration_total_time"] == 26.0
+        assert row["processing_time"] == 5.0
+        assert row["logging_time"] == 20.0
+        assert row["other_time"] == 1.0
 
     assert calls[0] == "initialize_log"
     assert ("process", None, 1, 1.0) in calls
@@ -1398,7 +1432,7 @@ def test_iteration_based_run_keeps_absolute_limit_across_epochs_and_resume(
     )
     drv.validation = None
     drv.ana = None
-    drv.log_manager = None
+    drv.log_manager = SimpleNamespace(append_timing=lambda row: None)
     drv.initialize_log = lambda: None
     drv.process = lambda **kwargs: processed.append(kwargs["iteration"]) or {}
     drv.log = lambda *_args, **_kwargs: None
@@ -1428,7 +1462,9 @@ def test_run_resumes_epoch_progress_across_batch_size_change():
     )
     drv.validation = None
     drv.ana = None
-    drv.log_manager = SimpleNamespace(close=lambda: calls.append("log_close"))
+    drv.log_manager = SimpleNamespace(
+        append_timing=lambda row: None, close=lambda: calls.append("log_close")
+    )
     drv.io = SimpleNamespace(
         has_loader=True,
         iter_per_epoch=10,
@@ -1456,7 +1492,9 @@ def test_run_loop_cleans_up_on_processing_failure():
     drv.iterations = 1
     drv.model = None
     drv.ana = SimpleNamespace(close=lambda: calls.append("ana_close"))
-    drv.log_manager = SimpleNamespace(close=lambda: calls.append("log_close"))
+    drv.log_manager = SimpleNamespace(
+        append_timing=lambda row: None, close=lambda: calls.append("log_close")
+    )
     drv.io = SimpleNamespace(
         has_loader=False,
         iter_per_epoch=1,
@@ -1553,6 +1591,7 @@ def test_run_validates_before_checkpoint_and_stops_early():
     drv.cfg = {"base": {}, "train": {}}
     drv.ana = None
     drv.log_manager = SimpleNamespace(
+        append_timing=lambda row: None,
         append_tensorboard=lambda metrics, iteration: calls.append(
             ("tensorboard", dict(metrics), iteration)
         ),
@@ -1651,6 +1690,7 @@ def test_run_sigusr1_request_forces_checkpoint_and_successful_completion(caplog)
     drv.cfg = {"base": {}, "train": {}}
     drv.ana = None
     drv.log_manager = SimpleNamespace(
+        append_timing=lambda row: None,
         append_tensorboard=lambda metrics, iteration: calls.append(
             ("tensorboard", dict(metrics), iteration)
         ),
@@ -1805,6 +1845,7 @@ def test_run_stop_file_forces_checkpoint_and_successful_completion(
     drv.cfg = {"base": {"graceful_stop_file": str(marker)}, "train": {}}
     drv.ana = None
     drv.log_manager = SimpleNamespace(
+        append_timing=lambda row: None,
         append_tensorboard=lambda metrics, iteration: calls.append(
             ("tensorboard", dict(metrics), iteration)
         ),
@@ -2032,6 +2073,7 @@ def test_log_collects_scalars_memory_and_stdout(monkeypatch):
     rows: list[dict[str, object]] = []
     infos: list[str] = []
     drv.log_manager = SimpleNamespace(
+        append_timing=lambda row: None,
         append=lambda data, watch, iteration, epoch: rows.append(
             {
                 "first_entry": 7,
@@ -2151,10 +2193,14 @@ def test_resume_preserves_colliding_training_logs(tmp_path, iteration, distribut
     other.write_text("unchanged")
     for text in ["first attempt\n", "second attempt\n"]:
         path.write_text(text)
+        path.with_suffix(".timing.csv").write_text(text)
         drv.initialize_log()
         drv.log_manager.close()
     assert sorted(
         p.read_text() for p in tmp_path.glob(path.name + ".interrupted-*")
+    ) == ["first attempt\n", "second attempt\n"]
+    assert sorted(
+        p.read_text() for p in tmp_path.glob(path.stem + ".timing.csv.interrupted-*")
     ) == ["first attempt\n", "second attempt\n"]
     assert other.read_text() == "unchanged"
     drv.model.resume_training = False

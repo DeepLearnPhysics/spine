@@ -665,3 +665,32 @@ def test_compact_summary_fits_terminal(monkeypatch, times):
     assert "2026-11-24" not in messages[0]
     assert ("58-62 ms" if times[1] < 1 else "1.00-3.00 s") in lines[1]
     assert lines[1].startswith("  loss 0.0013 | acc 1.0000 |")
+
+
+def test_completed_iteration_timing_sidecar(tmp_path):
+    """Timing rows retain step identity and flush on close, including the last."""
+    import csv
+
+    manager = LogManager(str(tmp_path / "train_log-0000000.csv"))
+    path = tmp_path / "train_log-0000000.timing.csv"
+    assert not path.exists()
+    rows = [
+        dict(
+            iter=step,
+            epoch=step / 2,
+            iteration_total_time=26.0,
+            processing_time=5.0,
+            logging_time=20.0,
+            other_time=1.0,
+        )
+        for step in (0, 1)
+    ]
+    for row in rows:
+        manager.append_timing(row)
+    manager.close()
+    with path.open() as stream:
+        records = list(csv.DictReader(stream))
+    assert [
+        {key: float(value) for key, value in row.items()} for row in records
+    ] == rows
+    assert manager.timing_logger.file_handle is None
