@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.5.7] - 2026-11-29
+
+### Fixed
+- Batch TensorBoard scalars into one event per iteration to reduce event-queue
+  backpressure on slow filesystems, preserving all metric values and steps.
+  NERSC validation reduced TensorBoard logging time from 83.7 to 2.27 seconds
+  over 1,000 profiled steps; ordinary training windows ran 2.1–2.7 times faster.
+
 ## [1.5.6] - 2026-11-28
 
 ### Fixed
