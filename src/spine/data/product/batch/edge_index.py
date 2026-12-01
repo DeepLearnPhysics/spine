@@ -280,7 +280,7 @@ class EdgeIndexBatch(BatchBase):
         Parameters
         ----------
         dtype : torch.dtype, optional
-            Data type of the tensor to create
+            Accepted for API compatibility; graph indexes remain integers.
         device : torch.device, optional
             Device on which to put the tensor
 
@@ -293,8 +293,10 @@ class EdgeIndexBatch(BatchBase):
         if not self.is_numpy:
             return self
 
-        data = self._to_tensor(self.data, dtype, device)
-        counts = self._to_tensor(self.counts, dtype, device)
-        spans = self._to_tensor(self.spans, dtype, device)
+        # Neither graph indexes nor their partition metadata are float features.
+        del dtype
+        data = self._to_tensor(self.data, device=device)
+        counts = self.counts
+        spans = self.spans
 
         return EdgeIndexBatch(data, counts, spans, self.directed)
