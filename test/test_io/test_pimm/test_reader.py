@@ -1,7 +1,8 @@
-"""Exercise the real pimm-data backend, including worker serialization."""
+"""Exercise the production PIMM API, selection and worker serialization."""
 
 import json
 import pickle
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -15,76 +16,117 @@ from .conftest import FULL_SCHEMA
 
 @pytest.fixture
 def corpus(tmp_path, raw):
-    """Use upstream's synthetic writer instead of mocking its label joins."""
+    """Write a two-task production campaign using the upstream fixture."""
     pytest.importorskip("pimm_data")
-    from pimm_data.testing import make_jaxtpc_sample
+    from pimm_data.testing import make_production_sample
 
-    root = str(tmp_path / "corpus")
-    make_jaxtpc_sample(root, readout_type="pixel", n_events=2, n_files=2)
-    for path in (tmp_path / "corpus" / "labl").glob("*.h5"):
+    root = make_production_sample(
+        str(tmp_path / "corpus"), "pixel", n_events=2, n_tasks=2, merge=1
+    )
+    # The upstream fixture omits the production threshold used by its
+    # sensor_from_hits=True path; provide that physical file attribute.
+    for path in Path(root).glob("jaxtpc_pixel/*/*/hits/*.h5"):
+        with h5py.File(path, "r+") as file:
+            file["config"].attrs["sensor_threshold"] = 20.0
+    for path in Path(root).glob("supera_pixel/*/*/*.h5"):
         with h5py.File(path, "r+") as file:
             meta = raw["pimm"]["metadata"]
-            file["config"].attrs["supera_pixel_geometry"] = json.dumps(
-                meta["pixel_geometry"] * 2
-            )
-            file["config"].attrs["supera_hit_x_from"] = "nominal"
-            file["config"].attrs["supera_hit_energy"] = "charge"
+            file.attrs["pixel_geometry"] = json.dumps(meta["pixel_geometry"] * 2)
+            file.attrs["hit_x_from"] = "nominal"
+            file.attrs["hit_energy"] = "charge"
     return root
 
 
 def test_reader_selection_pickle_and_labels(corpus):
-    """Selection crosses files without changing event or particle identity."""
-    reader = PIMMReader(data_root=corpus, dataset_name="sim", entry_list=[3, 0, 2])
+    """Selection crosses tasks without changing event or particle identity."""
+    reader = PIMMReader(data_root=corpus, entry_list=[3, 0, 2])
+    assert reader.input_mode == "hits"
+    assert reader.dataset._hits_on_sensor_only
     first = reader[0]
     assert first["file_index"] == 1
     assert first["file_entry_index"] == 1
     assert first["source_file_entry_index"] == 1
+    assert first["pimm"]["identity"]["job_id"] == 1
+    assert first["pimm"]["identity"]["job_event"] == 1
     assert (
         first["pimm"]["identity"]["event_id"]
         != reader[1]["pimm"]["identity"]["event_id"]
     )
     restored = pickle.loads(pickle.dumps(reader))
     np.testing.assert_array_equal(
-        first["pimm"]["hits"]["energy"], restored[0]["pimm"]["hits"]["energy"]
+        first["pimm"]["image"]["energy"], restored[0]["pimm"]["image"]["energy"]
     )
     reader.close()
     restored.close()
 
 
-def test_dataset_factories_and_grid(corpus):
-    """The public pimm provider parses the combined event through common machinery."""
-    from spine.io.factories import dataset_factory, reader_factory
-
-    cfg = dict(provider="pimm", data_root=corpus, dataset_name="sim")
-    reader = reader_factory(cfg)
-    assert isinstance(reader, PIMMReader)
+@pytest.mark.parametrize("mode", ["sensor", "hits", "sensor_from_hits"])
+@pytest.mark.parametrize("on_sensor_only", [False, True])
+def test_input_modes_delegate_to_pimm(corpus, mode, on_sensor_only):
+    """SPINE preserves the image and labels selected by the upstream API."""
+    reader = PIMMReader(
+        data_root=corpus, input_mode=mode, on_sensor_only=on_sensor_only
+    )
+    expected = reader.dataset.get_data(0)["hits" if mode == "hits" else "sensor"]
+    actual = reader[0]["pimm"]["image"]
+    for key in ("coord", "energy", "plane_id", "segment_motif", "instance_particle"):
+        np.testing.assert_array_equal(actual[key], expected[key])
     reader.close()
-    ds = dataset_factory(dict(cfg, schema=FULL_SCHEMA), dtype="float32")
+
+
+def test_sensor_mode_keeps_unlabelled_sensor_cells(corpus):
+    """Unknown truth must not silently remove observable sensor charge."""
+    ds = PIMMDataset(
+        data_root=corpus, input_mode="sensor", schema=FULL_SCHEMA, dtype="float32"
+    )
+    raw = ds.reader[0]["pimm"]["image"]
     event = ds[0]
-    assert len(event["data"].features)
+    assert np.any(raw["segment_motif"] < 0)
+    np.testing.assert_allclose(
+        event["data"].features.sum(), raw["energy"].sum(), rtol=1e-6
+    )
     np.testing.assert_array_equal(event["data"].coords, event["seg_label"].coords)
     assert np.isnan(event["particles"][0].energy_deposit)
-    assert set(ds[0]) == set(ds.__getitems__([0])[0])
+    assert set(event) == set(ds.__getitems__([0])[0])
+    ds.reader.close()
+
+
+def test_tasks_volume_and_factories(corpus):
+    """Task selection and volume filtering use the public PIMM arguments."""
+    from spine.io.factories import dataset_factory, reader_factory
+
+    task = next(Path(corpus).glob("jaxtpc_pixel/*/*")).name.removeprefix(
+        "jaxtpc_pixel_"
+    )
+    cfg = dict(provider="pimm", data_root=corpus, tasks=task, volume=1)
+    reader = reader_factory(cfg)
+    assert len(reader) == 2
+    assert reader[0]["pimm"]["image"]["planes"] == ["volume_1_Pixel"]
+    reader.close()
+    ds = dataset_factory(dict(cfg, schema=FULL_SCHEMA), dtype="float32")
+    assert len(ds[0]["data"].features)
     ds.reader.close()
     with pytest.raises(ValueError, match="same voxel"):
         PIMMDataset(
             data_root=corpus,
+            dtype="float32",
             schema={
                 "data": dict(provider="tensor", voxel_size_mm=1),
                 "seg_label": dict(provider="segmentation", voxel_size_mm=3),
             },
-            dtype="float32",
         )
 
 
-def test_invalid_projection():
-    """Reject legacy raw products rather than silently reading truth deposits."""
+def test_invalid_projection_and_mode():
+    """Reject unsupported products and input choices before opening files."""
     with pytest.raises(ValueError, match="aligned"):
         PIMMReader(keys=["points"])
+    with pytest.raises(ValueError, match="input_mode"):
+        PIMMReader(input_mode="unknown")
 
 
 def test_missing_dependency(monkeypatch):
-    """Base SPINE imports stay lightweight and missing extras fail clearly."""
+    """Missing optional dependencies fail with an actionable message."""
     from spine.io.read import pimm
 
     def missing(name):
@@ -96,64 +138,15 @@ def test_missing_dependency(monkeypatch):
 
 
 def test_missing_optional_metadata(corpus, monkeypatch, tmp_path):
-    """Absent event identity or geometry is not replaced with fabricated values."""
-    reader = PIMMReader(data_root=corpus, dataset_name="sim")
+    """Absent geometry and identities are never fabricated."""
+    reader = PIMMReader(data_root=corpus)
     monkeypatch.setattr(reader.dataset.hits_reader, "event_id_of", lambda _: None)
+    with h5py.File(reader.dataset.label_reader.h5_files[0], "r+") as file:
+        for key in ("job_id", "job_event"):
+            del file["entry_000000"].attrs[key]
     assert set(reader[0]["pimm"]["identity"]) == {"entry"}
     reader.close()
     path = tmp_path / "metadata.h5"
-    with h5py.File(path, "w") as file:
-        file.create_group("config")
+    with h5py.File(path, "w"):
+        pass
     assert PIMMReader._read_metadata(str(path))["pixel_geometry"] is None
-
-
-def test_plane_local_groups(corpus):
-    """The final-layout per-plane group namespace is resolved by pimm-data."""
-    from pathlib import Path
-
-    from pimm_data._shard_meta import clear_cache
-
-    before = PIMMReader(data_root=corpus, dataset_name="sim")
-    expected = before[0]["pimm"]["hits"]
-    before.close()
-    hits_path = next((Path(corpus) / "hits").glob("*.h5"))
-    labl_path = Path(corpus) / "labl" / hits_path.name.replace("_hits_", "_labl_")
-    with h5py.File(hits_path, "r+") as hits, h5py.File(labl_path, "r+") as labels:
-        hits.attrs["group_id_space"] = "plane"
-        for key in (k for k in hits if k.startswith("entry_")):
-            for volume in (k for k in hits[key] if k.startswith("volume_")):
-                plane = hits[f"{key}/{volume}/Pixel"]
-                old = plane["group_ids"][:]
-                # Reverse local numbering to make an accidental direct join wrong.
-                plane["group_ids"][:] = np.arange(len(old))[::-1]
-                target = labels[f"{key}/{volume}"].require_group("plane_Pixel")
-                target["group"] = old[::-1]
-    clear_cache()
-    after = PIMMReader(data_root=corpus, dataset_name="sim")
-    actual = after[0]["pimm"]["hits"]
-    for name in (
-        "coord",
-        "energy",
-        "instance_fragment",
-        "instance_particle",
-        "segment_motif",
-    ):
-        np.testing.assert_array_equal(actual[name], expected[name])
-    after.close()
-
-
-def test_runs_and_explicit_files(corpus, tmp_path):
-    """Task discovery and explicit modality paths select the same events."""
-    from pathlib import Path
-
-    root = Path(corpus)
-    files = {key: str(root / key / "*.h5") for key in ("hits", "labl")}
-    explicit = PIMMReader(files=files, dataset_name="sim", split="")
-    identity = explicit[0]["pimm"]["identity"]
-    explicit.close()
-    task = tmp_path / "runs" / "task"
-    task.parent.mkdir()
-    root.rename(task)
-    runs = PIMMReader(data_root=str(task.parent), runs=["task"], dataset_name="sim")
-    assert runs[0]["pimm"]["identity"] == identity
-    runs.close()

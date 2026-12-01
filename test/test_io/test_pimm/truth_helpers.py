@@ -4,6 +4,7 @@ import copy
 
 import numpy as np
 
+from spine.constants import TRACK_SHP
 from spine.construct import BuildManager
 from spine.io.collate import CollateAll
 from spine.io.read import HDF5Reader
@@ -71,11 +72,20 @@ def check_truth_round_trip(events, path):
                     "energy_deposit",
                     "fragment_ids",
                     "particle_ids",
+                    "start_point",
+                    "end_point",
                 ):
                     if hasattr(before, field):
                         np.testing.assert_allclose(
                             getattr(before, field), getattr(after, field)
                         )
+        # Fragment markers must retain the collected-step geometry in cm.
+        for fragment in restored["truth_fragments"]:
+            np.testing.assert_allclose(fragment.start_point, fragment.first_step)
+            np.testing.assert_allclose(
+                fragment.end_point,
+                fragment.last_step if fragment.shape == TRACK_SHP else np.nan,
+            )
         for particle in restored["truth_particles"]:
             source = event["particles"][particle.orig_id]
             assert particle.pid == source.pid

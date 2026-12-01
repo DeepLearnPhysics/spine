@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from importlib import import_module
 from typing import Any, ClassVar
 
@@ -18,7 +18,7 @@ __all__ = ["PIMMReader"]
 class PIMMReader(ReaderBase):
     """Delegate detector decoding and truth associations to ``pimm-data``.
 
-    The upstream dataset joins hits and ``labl`` by task and event identity.
+    The upstream dataset joins readout and label files by task and event identity.
     SPINE reads its untransformed NumPy products, preserving particle-table
     row indexes until SPINE collation.
     """
@@ -30,11 +30,10 @@ class PIMMReader(ReaderBase):
     def __init__(
         self,
         data_root: str = ".",
-        files: Mapping[str, str | list[str]] | None = None,
-        runs: str | list[str] | None = None,
-        split: str | None = None,
-        dataset_name: str = "sim_pixel",
+        tasks: str | list[str] = "*",
+        input_mode: str = "hits",
         volume: int | None = None,
+        on_sensor_only: bool = True,
         keys: Sequence[str] | None = None,
         **selection: Any,
     ) -> None:
@@ -43,17 +42,18 @@ class PIMMReader(ReaderBase):
         Parameters
         ----------
         data_root : str, default "."
-            PIMM corpus root, containing modality or task directories.
-        files : mapping, optional
-            Explicit ``hits`` and ``labl`` paths or glob patterns.
-        runs : str or list[str], optional
-            Task directories or glob relative to the corpus root.
-        split : str, optional
-            Upstream split directory; defaults to flat discovery without runs.
-        dataset_name : str, default "sim_pixel"
-            Upstream file prefix.
+            Production campaign data directory, containing jaxtpc_pixel,
+            supera_pixel and optionally edepsim subdirectories.
+        tasks : str or list[str], default "*"
+            Task tokens or glob patterns, such as j000000-000004.
+        input_mode : str, default "hits"
+            Actual sensor image (sensor), per-group contributions (hits), or
+            PIMM's thresholded sum of contributions (sensor_from_hits).
         volume : int, optional
             Restrict input to one detector volume.
+        on_sensor_only : bool, default True
+            For hits input, delegate selection of contributions on retained
+            sensor cells to PIMM. Disable only for contribution diagnostics.
         keys : sequence[str], optional
             Only ``pimm`` is supported: it is one aligned upstream event.
         **selection : dict
@@ -61,6 +61,9 @@ class PIMMReader(ReaderBase):
         """
         if keys is not None and set(keys) != {"pimm"}:
             raise ValueError("PIMMReader exposes the aligned 'pimm' event product.")
+        if input_mode not in ("sensor", "hits", "sensor_from_hits"):
+            raise ValueError("input_mode must be sensor, hits or sensor_from_hits.")
+        self.input_mode = input_mode
         try:
             backend = import_module("pimm_data")
         except ImportError as err:
@@ -72,11 +75,12 @@ class PIMMReader(ReaderBase):
         # which classes to supervise. Never apply upstream transforms twice.
         self.dataset = backend.JAXTPCDataset(
             data_root=data_root,
-            files=files,
-            runs=runs,
-            split=("train" if runs is not None else "") if split is None else split,
-            dataset_name=dataset_name,
-            modalities=("hits",),
+            readout="pixel",
+            tasks=tasks,
+            modalities=("hits" if input_mode == "hits" else "sensor",),
+            hits_on_sensor_only=input_mode == "hits" and on_sensor_only,
+            sensor_group=input_mode == "sensor",
+            sensor_from_hits=input_mode == "sensor_from_hits",
             labels="all",
             le_is_stuff=False,
             volume=volume,
@@ -91,7 +95,7 @@ class PIMMReader(ReaderBase):
         self.process_entry_list(**selection)
 
         self.metadata = [
-            self._read_metadata(path) for path in self.dataset.labl_reader.h5_files
+            self._read_metadata(path) for path in self.dataset.label_reader.h5_files
         ]
 
     @staticmethod
@@ -101,7 +105,7 @@ class PIMMReader(ReaderBase):
         Parameters
         ----------
         path : str
-            PIMM labl shard path.
+            Production Supera label shard path.
 
         Returns
         -------
@@ -109,12 +113,12 @@ class PIMMReader(ReaderBase):
             Pixel geometry and coordinate/value conventions.
         """
         with h5py.File(path, "r") as file:
-            attrs: dict[str, Any] = dict(file["config"].attrs)
-        geometry = attrs.get("supera_pixel_geometry")
+            attrs: dict[str, Any] = dict(file.attrs)
+        geometry = attrs.get("pixel_geometry")
         return {
             "pixel_geometry": json.loads(geometry) if geometry is not None else None,
-            "hit_x_from": attrs.get("supera_hit_x_from"),
-            "hit_energy": attrs.get("supera_hit_energy"),
+            "hit_x_from": attrs.get("hit_x_from"),
+            "hit_energy": attrs.get("hit_energy"),
         }
 
     def get(self, idx: int) -> dict[str, Any]:
@@ -132,13 +136,22 @@ class PIMMReader(ReaderBase):
         """
         entry = int(self.entry_index[idx])
         file_index, event_num = self.dataset.hits_reader.locate(entry)
-        labl_index, _ = self.dataset.labl_reader.locate(entry)
+        label_index, label_entry = self.dataset.label_reader.locate(entry)
         event = self.dataset.get_data(entry)
-        event["metadata"] = self.metadata[labl_index]
+        # Parsers consume one aligned pixel image regardless of its source.
+        event["image"] = event.pop("hits" if self.input_mode == "hits" else "sensor")
+        event["metadata"] = self.metadata[label_index]
         identity = self.dataset.hits_reader.event_id_of(entry)
         event["identity"] = {"entry": event_num}
         if identity is not None:
             event["identity"]["event_id"] = identity
+        # PIMM exposes the truth tables but not the per-event job attributes.
+        # Preserve the stored identities without deriving run/subrun numbers.
+        with h5py.File(self.dataset.label_reader.h5_files[label_index], "r") as file:
+            attrs: dict[str, Any] = dict(file[f"entry_{label_entry:06d}"].attrs)
+            for key in ("job_id", "job_event"):
+                if key in attrs:
+                    event["identity"][key] = int(attrs[key])
         result = {
             "index": idx,
             "file_index": file_index,
@@ -151,7 +164,9 @@ class PIMMReader(ReaderBase):
     def close(self) -> None:
         """Release upstream HDF5 handles before leaving a worker."""
         self.dataset.hits_reader.close()
-        self.dataset.labl_reader.close()
+        self.dataset.label_reader.close()
+        if self.dataset.sensor_reader is not None:
+            self.dataset.sensor_reader.close()
 
     def __getstate__(self) -> dict[str, Any]:
         """Drop live handles before pickling for spawned loader workers."""

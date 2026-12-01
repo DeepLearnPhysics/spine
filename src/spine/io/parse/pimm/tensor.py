@@ -12,12 +12,12 @@ __all__ = ["PIMMTensorParser", "PIMMSegmentationParser"]
 
 
 class PIMMTensorParser(PIMMParserBase):
-    """Return voxelized detector hit charge."""
+    """Return voxelized detector sample amplitudes."""
 
     name = "tensor"
 
     def __call__(self, trees: dict[str, Any]) -> TensorData:
-        """Return summed detector charge on the shared sparse grid.
+        """Return summed detector amplitudes on the shared sparse grid.
 
         Parameters
         ----------
@@ -27,7 +27,7 @@ class PIMMTensorParser(PIMMParserBase):
         Returns
         -------
         TensorData
-            Sparse coordinates and summed charge in the source hit units.
+            Sparse coordinates and summed amplitudes in the source units.
         """
         # Reuse the same grid and overlap winners as the input tensor.
         event = self.prepare(trees)

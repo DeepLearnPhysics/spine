@@ -57,7 +57,7 @@ class PIMMParticleParser(PIMMParserBase):
                 parent_id=int(table["parent"][row]),
                 group_id=int(table["fragment_instance"][row]),
                 interaction_id=int(event["labels"]["interaction"][row]),
-                track_id=int(table["geant4_trackid"][row]),
+                track_id=int(table["track_id"][row]),
                 pdg_code=int(table["pdg"][row]),
                 parent_pdg_code=int(table["parent_pdg"][row]),
                 shape=int(event["labels"]["shape"][row]),
@@ -123,7 +123,7 @@ class PIMMParticleParser(PIMMParserBase):
                 setattr(
                     particle,
                     relation + "_track_id",
-                    int(table["geant4_trackid"][relative]),
+                    int(table["track_id"][relative]),
                 )
                 setattr(particle, relation + "_pdg_code", int(table["pdg"][relative]))
                 setattr(
@@ -136,8 +136,8 @@ class PIMMParticleParser(PIMMParserBase):
             particle.parent_position = (
                 (table["start_pos"][parent, :3] / 10.0 - meta.lower) / meta.size
             ).astype(self.ftype)
-        if "geant4_parent_trackid" in table:
-            particle.parent_track_id = int(table["geant4_parent_trackid"][row])
+        if "parent_track_id" in table:
+            particle.parent_track_id = int(table["parent_track_id"][row])
             particle.parent_pdg_code = int(table["geant4_parent_pdg"][row])
 
 
@@ -163,6 +163,10 @@ class PIMMParticlePointsParser(PIMMParserBase):
         event = self.prepare(trees)
         table, meta = event["columns"], event["meta"]
         rows = []
+        endpoints = {
+            key: self.project_endpoints(table[key], trees["pimm"]["metadata"])
+            for key in ("first_pos", "last_pos")
+        }
 
         # Only instances represented in the voxel image can provide targets.
         for row in np.unique(event["instance"][event["instance"] >= 0]):
@@ -172,7 +176,7 @@ class PIMMParticlePointsParser(PIMMParserBase):
             for endpoint, key in enumerate(
                 ("first_pos", "last_pos") if shape == 1 else ("first_pos",)
             ):
-                point = (table[key][row, :3] / 10.0 - meta.lower) / meta.size
+                point = (endpoints[key][row, :3] / 10.0 - meta.lower) / meta.size
                 if (
                     np.isfinite(point).all()
                     and np.all(point >= 0)
@@ -196,7 +200,8 @@ class PIMMParticlePointsParser(PIMMParserBase):
 class PIMMParticleCoordsParser(PIMMParserBase):
     """One pair of collected-step endpoints per stored particle-table row.
 
-    Stored collected-step endpoints are used as provided by PIMM. Missing
+    Stored collected-step endpoints optionally receive the nominal drift-time
+    projection controlled by ``correct_endpoint_times``. Missing
     coordinates and times remain NaN; no deposit-based approximation or
     creation/destruction positions are substituted. Non-track ends repeat starts.
     """

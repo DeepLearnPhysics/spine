@@ -63,6 +63,44 @@ def test_build_truth_fragments_from_labels(points, depositions):
     assert fragments[0].orig_id == 0
 
 
+@pytest.mark.parametrize("shape", [0, TRACK_SHP])
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("adapted", [False, True])
+def test_truth_fragment_endpoints(points, depositions, shape, missing, adapted):
+    """Expose collected-step geometry without inventing missing endpoints."""
+    start = np.array([0.5, 1.5, 2.5], dtype=np.float32)
+    end = np.array([3.5, 4.5, 5.5], dtype=np.float32)
+    if missing:
+        start[:] = np.nan
+        end[:] = np.nan
+    particle = Particle(id=0, shape=shape, first_step=start, last_step=end)
+    labels = make_label_tensor(points, depositions, [0, 0, 0, 0])
+
+    # Both original and segmentation-adapted fragments inherit MC geometry.
+    builder = FragmentBuilder(mode="truth", units="px")
+    fragments = builder._build_truth(
+        particles=[particle],
+        label_tensor=labels,
+        label_adapt_tensor=labels if adapted else None,
+        points_label=points,
+        depositions_label=depositions,
+        points=points,
+        depositions=depositions,
+    )
+    fragment = fragments[0]
+    np.testing.assert_array_equal(fragment.start_point, start)
+    if shape == TRACK_SHP:
+        np.testing.assert_array_equal(fragment.end_point, end)
+    else:
+        assert np.isnan(fragment.end_point).all()
+
+    # Geometry must not alias the source particle or its stored step positions.
+    assert not np.shares_memory(fragment.start_point, particle.first_step)
+    assert not np.shares_memory(fragment.end_point, particle.last_step)
+    assert not np.shares_memory(fragment.start_point, fragment.first_step)
+    assert not np.shares_memory(fragment.end_point, fragment.last_step)
+
+
 def test_build_truth_fragments_reject_invalid_particle_ids(points, depositions):
     """Truth fragment construction should fail on out-of-range particle IDs."""
     builder = FragmentBuilder(mode="truth", units="px")

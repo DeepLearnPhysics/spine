@@ -18,6 +18,19 @@ FULL_SCHEMA = {
     )
 }
 
+# Keep every endpoint-consuming product in the same nominal readout frame.
+TIME_CORRECTED_SCHEMA = {
+    key: {
+        **config,
+        **(
+            {"correct_endpoint_times": True}
+            if key in ("particles", "coord_label", "ppn_label")
+            else {}
+        ),
+    }
+    for key, config in FULL_SCHEMA.items()
+}
+
 
 @pytest.fixture
 def raw():
@@ -31,8 +44,8 @@ def raw():
         interaction=np.array([0, 0, 1]),
         pdg=np.array([13, 22, 11]),
         parent_pdg=np.array([13, 13, 13]),
-        geant4_trackid=np.array([10, 80, 150]),
-        geant4_parent_trackid=np.array([-1, 10, 10]),
+        track_id=np.array([10, 80, 150]),
+        parent_track_id=np.array([-1, 10, 10]),
         geant4_parent_pdg=np.array([0, 13, 13]),
         motif=np.array([1, 0, 4]),
         instance_sem_type=np.array([2, 1, -1]),
@@ -56,7 +69,7 @@ def raw():
     )
     return {
         "pimm": dict(
-            hits=dict(
+            image=dict(
                 coord=np.array(
                     [
                         [0.0, 0.0, 0.5],

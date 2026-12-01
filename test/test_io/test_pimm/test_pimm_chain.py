@@ -10,19 +10,19 @@ import pytest
 from spine.io.collate import CollateAll
 from spine.io.dataset import PIMMDataset
 
-from .conftest import FULL_SCHEMA, round_trip_cache
+from .conftest import FULL_SCHEMA, TIME_CORRECTED_SCHEMA, round_trip_cache
 from .truth_helpers import check_truth_round_trip
 
 SAMPLE = os.environ.get("SPINE_PIMM_ROOT")
 pytestmark = pytest.mark.skipif(not SAMPLE, reason="Set SPINE_PIMM_ROOT")
 
 
-def test_real_truth_conversion(tmp_path):
+@pytest.mark.parametrize("correct_times", [False, True])
+def test_real_truth_conversion(tmp_path, correct_times):
     """Build two complete real events and preserve cm geometry and associations."""
     ds = PIMMDataset(
         data_root=SAMPLE,
-        dataset_name="sim_pixel",
-        schema=FULL_SCHEMA,
+        schema=TIME_CORRECTED_SCHEMA if correct_times else FULL_SCHEMA,
         dtype="float32",
         n_entry=2,
     )
@@ -47,8 +47,7 @@ def test_real_grappa_targets_and_backward(path, tmp_path):
     torch.manual_seed(7)
     ds = PIMMDataset(
         data_root=SAMPLE,
-        dataset_name="sim_pixel",
-        schema=FULL_SCHEMA,
+        schema=TIME_CORRECTED_SCHEMA,
         dtype="float32",
         n_entry=2,
     )

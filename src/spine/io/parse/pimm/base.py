@@ -34,9 +34,9 @@ class PIMMParserBase(ParserBase):
     Pixel indexes are converted to nominal detector coordinates in mm, then
     voxelized. Metadata uses cm. Charge is summed without energy conversion.
     Label ties use track, shower, delta, Michel, LE, then source row order.
-    Voxels without labelled contributions are excluded by default. Charge
-    from every contribution is retained in a labelled voxel. Wire hits cannot
-    supply a unique 3D position.
+    Unlabelled sensor cells are retained by default. Amplitudes from every
+    selected sample are summed, including overlaps with unknown labels.
+    Wire hits cannot supply a unique 3D position.
     """
 
     def __init__(
@@ -44,7 +44,8 @@ class PIMMParserBase(ParserBase):
         dtype: str,
         voxel_size_mm: float | tuple[float, ...] = 3.0,
         origin_mm: tuple[float, ...] = (0.0, 0.0, 0.0),
-        include_unlabeled: bool = False,
+        include_unlabeled: bool = True,
+        correct_endpoint_times: bool = False,
     ) -> None:
         """Configure the common detector grid.
 
@@ -56,9 +57,14 @@ class PIMMParserBase(ParserBase):
             Three physical voxel dimensions in mm.
         origin_mm : sequence[float], default (0, 0, 0)
             Detector grid origin in mm.
-        include_unlabeled : bool, default False
-            Retain voxels with target -1 for inspection. Generic SPINE
-            segmentation training requires these voxels to be excluded.
+        include_unlabeled : bool, default True
+            Retain voxels with target -1. The current generic segmentation
+            loss does not accept these targets. Disabling this option changes
+            the image using truth availability, not detector observability.
+        correct_endpoint_times : bool, default False
+            Project collected-step endpoints into nominal hit coordinates using
+            their times and the stored pixel drift geometry. This temporary
+            correction leaves creation/destruction positions unchanged.
         """
         super().__init__(dtype, pimm_event="pimm")
         self.size = tuple(np.broadcast_to(np.asarray(voxel_size_mm, float), (3,)))
@@ -68,6 +74,7 @@ class PIMMParserBase(ParserBase):
         if not np.isfinite(self.size).all() or min(self.size) <= 0:
             raise ValueError("voxel_size_mm must be finite and positive.")
         self.include_unlabeled = include_unlabeled
+        self.correct_endpoint_times = correct_endpoint_times
         self.grid = (self.size, self.origin, include_unlabeled)
 
     def prepare(self, trees: dict[str, Any]) -> dict[str, Any]:
@@ -87,7 +94,7 @@ class PIMMParserBase(ParserBase):
         if self.grid in cache:
             return cache[self.grid]
         raw = trees["pimm"]
-        hits, table = raw["hits"], raw["particle"]
+        hits, table = raw["image"], raw["particle"]
         points = self._coordinates(hits, raw["metadata"])
         values = np.asarray(hits["energy"]).reshape(-1)
         semantic = np.asarray(hits["segment_motif"]).reshape(-1)
@@ -258,7 +265,7 @@ class PIMMParserBase(ParserBase):
         }
 
     def endpoints(self, trees: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
-        """Return stored collected-step endpoints; missing values remain NaN.
+        """Return optionally time-projected endpoints; missing values remain NaN.
 
         Parameters
         ----------
@@ -273,9 +280,62 @@ class PIMMParserBase(ParserBase):
         """
         event = self.prepare(trees)
         starts, ends = (
-            event["columns"][key].copy() for key in ("first_pos", "last_pos")
+            self.project_endpoints(event["columns"][key], trees["pimm"]["metadata"])
+            for key in ("first_pos", "last_pos")
         )
         ends[event["labels"]["shape"] != 1] = starts[event["labels"]["shape"] != 1]
         starts[~np.isfinite(starts)] = np.nan
         ends[~np.isfinite(ends)] = np.nan
         return starts, ends
+
+    def project_endpoints(self, positions: np.ndarray, metadata: dict) -> np.ndarray:
+        """Optionally project physical endpoints into nominal drift coordinates.
+
+        Parameters
+        ----------
+        positions : np.ndarray
+            (N, 4) Physical positions in mm and collected-step times in ns.
+        metadata : dict
+            Pixel geometry used to interpret the nominal hit coordinates.
+
+        Returns
+        -------
+        np.ndarray
+            Copied positions with ``x -= drift_direction * velocity * t / 1000``
+            when enabled. Times are unchanged. Missing times or endpoints not
+            uniquely inside one volume's closed x interval yield NaN positions.
+            The hit transform already subtracts ``reference_tick``; subtracting
+            that reference again here would introduce another time offset.
+        """
+        result = np.array(positions, dtype=float, copy=True)
+        if not self.correct_endpoint_times:
+            return result
+
+        # Choose the drift volume using physical x, before shifting either end.
+        geometry = metadata["pixel_geometry"]
+        fields = ("x_min_mm", "x_max_mm", "drift_direction", "drift_velocity_mm_us")
+        bounds = np.array([[g.get(key, np.nan) for key in fields] for g in geometry])
+        if (
+            len(bounds) == 0
+            or not np.isfinite(bounds).all()
+            or np.any(bounds[:, 0] >= bounds[:, 1])
+            or np.any(np.abs(bounds[:, 2]) != 1)
+            or np.any(bounds[:, 3] <= 0)
+        ):
+            raise ValueError(
+                "Endpoint time correction requires valid pixel drift bounds and velocity."
+            )
+
+        inside = (positions[:, :1] >= bounds[:, 0]) & (positions[:, :1] <= bounds[:, 1])
+        valid = np.isfinite(positions).all(axis=1) & (inside.sum(axis=1) == 1)
+        volume = np.argmax(inside, axis=1)
+        result[valid, 0] -= (
+            bounds[volume[valid], 2]
+            * bounds[volume[valid], 3]
+            * positions[valid, 3]
+            / 1000.0
+        )
+
+        # Do not manufacture targets for ambiguous cathode points or absent times.
+        result[~valid, :3] = np.nan
+        return result

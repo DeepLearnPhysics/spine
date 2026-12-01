@@ -1,6 +1,8 @@
 """Opt-in real-file training smoke test using models available on main.
 
-Run with SPINE_PIMM_ROOT pointing at paired hits/labl directories.
+Run with SPINE_PIMM_ROOT pointing at a production campaign data directory.
+This diagnostic does not validate the physical alignment of endpoint targets
+or guarantee complete labels in every production event.
 """
 
 import os
@@ -38,9 +40,9 @@ def test_real_pimm_forward_backward(tmp_path):
             ("ppn_label", "particle_points"),
         )
     }
+    schema["ppn_label"]["correct_endpoint_times"] = True
     ds = PIMMDataset(
         data_root=SAMPLE,
-        dataset_name="sim_pixel",
         dtype="float32",
         schema=schema,
         n_entry=1,
