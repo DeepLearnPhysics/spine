@@ -44,8 +44,179 @@ File Readers
    :toctree: generated
 
    read.HDF5Reader
+   read.PIMMReader
    read.LArCVReader
    read.CacheReader
+
+.. _pimm-input:
+
+PIMM detector input
+-------------------
+
+Use ``provider: pimm`` for a doraemon production campaign. ``PIMMReader``
+delegates file discovery, event alignment, pixel decoding, readout selection
+and truth associations to ``pimm_data.JAXTPCDataset``. The campaign's ``data``
+directory contains ``jaxtpc_pixel`` and ``supera_pixel`` subdirectories. No
+intermediate label conversion is needed. Files can remain on a shared filesystem;
+the loader does not download remote campaigns.
+
+Install ``spine[pimm]``. The optional extra includes PyTorch, ``pimm-data`` and
+HDF5 compression filters. The provisional dependency is pinned to commit
+``73b7703923806be86efc7fbcb8aecf1f5800f045``; an upstream release is still required
+before official adoption. See the `upstream examples
+<https://github.com/OmarAlterkait/pimm-data/tree/73b7703923806be86efc7fbcb8aecf1f5800f045/examples/doraemon>`_.
+
+.. code-block:: yaml
+
+   io:
+     dataset:
+       provider: pimm
+       data_root: /path/to/doraemon_2026_f3_10k/data
+       tasks: j000000-000004
+       input_mode: hits
+       schema:
+         data: {provider: tensor, voxel_size_mm: 4.32}
+         seg_label: {provider: segmentation, voxel_size_mm: 4.32}
+         clust_label: {provider: cluster_label, voxel_size_mm: 4.32}
+         particles: {provider: particle, voxel_size_mm: 4.32}
+         coord_label: {provider: particle_coords, voxel_size_mm: 4.32}
+         ppn_label: {provider: particle_points, voxel_size_mm: 4.32}
+         meta: {provider: meta, voxel_size_mm: 4.32}
+         graph_label: {provider: particle_graph, voxel_size_mm: 4.32}
+         event_info: {provider: event_info}
+
+``tasks`` accepts task tokens or glob patterns. PIMM rejects incomplete pairs;
+SPINE entry selection (``n_entry``, ``n_skip``, ``entry_list``) follows indexing.
+There are three explicit image choices:
+
+* ``input_mode: sensor`` retains the actual sensor image. PIMM assigns
+  each cell the label of its largest absolute hit contribution. Sensor cells
+  with no stored contribution remain unlabelled.
+* ``input_mode: hits`` (default) reads per-group contributions. ``on_sensor_only: true``
+  (default) delegates readout selection to PIMM before voxel aggregation.
+  Set it to false only for diagnostics of all contributions.
+* ``input_mode: sensor_from_hits`` uses PIMM's summed contributions, thresholded
+  at the file's sensor threshold, without reading the sensor file. This is not
+  the actual sensor image: upstream contribution thresholds can remove charge
+  and cells. It must not silently replace sensor input in a detector benchmark.
+
+The sensor mode needs hits, sensor and Supera label files. Hits mode also needs
+sensor for its default selection. These modes do not require EDepSim step or
+mctruth files; those are needed for separate step-level truth studies.
+
+Coordinates, charge and supervision
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The 3D parsers currently require **pixel hits**. Upstream can read wire hits,
+but a wire/tick pair does not define a unique 3D point; these parsers reject
+wire input instead of interpreting its indexes as detector coordinates.
+
+Pixel indexes ``(py, pz, tick)`` are converted using ``pixel_geometry``
+from the Supera label file attributes. The transform uses pixel centers and
+nominal drift coordinates, including the stored reference tick and drift
+sign. ``hit_x_from=nominal`` and ``hit_energy=charge`` are required.
+Hit coordinates are not shifted using truth times.
+
+All spatial parsers share ``voxel_size_mm`` (default 3) and ``origin_mm``
+(default zero). Each event's integer grid is translated to nonnegative
+coordinates; the shared ``Meta`` retains its absolute position in cm.
+Conflicting parser grids are rejected.
+
+* The tensor sums signed source amplitudes, not MeV. In f3 pixel files the
+  amplitudes are mean induced current in electrons/us per 0.5 us tick. SPINE
+  does not multiply by tick duration or calibrate them into deposited energy.
+* Semantic labels come from ``segment_motif``: shower, track, Michel, delta, LE.
+  When cells share a SPINE voxel, label priority remains track, shower, delta,
+  Michel, LE, followed by source row order. This is a downstream aggregation
+  convention, not a reproduction of pysupera's internal partitioning.
+* Unlabelled sensor cells are retained by default (``include_unlabeled: true``).
+  Generic SPINE segmentation currently rejects target -1. Events with unknown
+  targets require an explicit loss/evaluation mask; they cannot be assumed
+  trainable merely because their readout was selected.
+  Setting ``include_unlabeled: false`` on every spatial parser enables a
+  labelled-only diagnostic, but changes the input using truth and is not a
+  detector-inference selection. LE ownership is retained (``le_is_stuff=False``).
+* Fragment, instance, ancestor and graph references use event-local rows of
+  the PIMM particle table. SPINE collation applies the batch offsets.
+* Coordinate labels contain one start/end pair per particle-table row. Stored
+  collected-step positions use the shared transform; missing endpoints remain
+  NaN. No deposit-derived or track-creation substitute is used. PPN includes
+  finite, in-image instance starts and track ends.
+* Particle PID is mapped from PDG to SPINE's classes. Primary flags and
+  genealogy use the upstream table; interaction vertices use the host
+  instance's interaction. Missing ancestry is never indexed through ``-1``.
+* Particle deposited energy is unavailable from these hit/label products and
+  remains NaN. Initial energy and momentum retain MeV and MeV/c. Generator
+  neutrino information is unavailable. The ``event_info`` product preserves
+  the upstream event ID, source entry and stored job ID/job-event attributes,
+  without invented run/subrun values.
+
+Truth construction uses the complete schema above with:
+
+.. code-block:: yaml
+
+   build:
+     mode: truth
+     units: cm
+
+Known limitations and validation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Missing fragment endpoints can reduce primary/orientation supervision.
+By default, endpoints remain in the physical detector frame while the readout
+uses nominal drift coordinates. For temporary training studies, set
+``correct_endpoint_times: true`` on **all three** ``particle``,
+``particle_coords`` and ``particle_points`` parsers used in the schema.
+This projects each collected-step endpoint according to
+``x_nominal = x_physical - drift_direction * drift_velocity_mm_us * t_ns / 1000``.
+The stored reference tick is already removed by the hit-coordinate transform.
+Each endpoint selects its drift volume from its original x coordinate;
+missing times, positions outside all volumes and ambiguous shared boundaries
+produce NaN positions and no PPN target. Invalid drift metadata raises an error.
+Creation/destruction positions, ancestry vertices, kinematic times, input hits
+and the source tables remain unchanged. The projected collected-step fields
+also supply the constructed fragment and particle display endpoints.
+
+This option is off by default pending an upstream coordinate convention.
+It does not correct waveform response tails or guarantee physical alignment
+from finite losses alone. Unavailable endpoints remain NaN.
+Head-fragment rows can contain instance
+endpoints rather than separate fragment endpoints, as documented by PIMM.
+
+Synthetic tests cover alignment, charge conservation, ignored labels, empty
+clouds, missing endpoints, event selection, worker serialization, batching and
+truth HDF5 round trips. Optional production checks use campaign ``data``
+directories via ``SPINE_PIMM_ROOT`` and assert nonzero supervision and gradients
+for segmentation, PPN, Graph-SPICE and shower/track/interaction GrapPA. These
+training smoke tests enable the endpoint projection consistently. Their
+availability is not a claim that every objective has eligible targets in every
+production.
+
+.. code-block:: bash
+
+   PYTHONPATH=src pytest -q test/test_io/test_pimm
+   SPINE_PIMM_ROOT=/path/to/campaign/data PYTHONPATH=src \
+     pytest -q -s test/test_io/test_pimm
+
+.. autosummary::
+   :toctree: generated
+
+   parse.pimm.PIMMTensorParser
+   parse.pimm.PIMMSegmentationParser
+   parse.pimm.PIMMClusterLabelParser
+   parse.pimm.PIMMParticleParser
+   parse.pimm.PIMMParticlePointsParser
+   parse.pimm.PIMMParticleCoordsParser
+   parse.pimm.PIMMParticleGraphParser
+   parse.pimm.PIMMMetaParser
+   parse.pimm.PIMMEventInfoParser
+   dataset.pimm
+   read.pimm
+   parse.pimm.base
+   parse.pimm.cluster
+   parse.pimm.metadata
+   parse.pimm.particle
+   parse.pimm.tensor
 
 Entry Filtering
 ---------------
@@ -234,6 +405,7 @@ with raw input through the mixed dataset.
    dataset.LArCVDataset
    dataset.CacheDataset
    dataset.HDF5Dataset
+   dataset.PIMMDataset
    dataset.MixedDataset
    dataset.JointDataset
 

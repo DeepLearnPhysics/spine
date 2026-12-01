@@ -1,0 +1,292 @@
+"""PIMM charge/label alignment, truth and malformed-input regression tests."""
+
+import copy
+
+import numpy as np
+import pytest
+
+from spine.io.parse.pimm import (
+    PIMMClusterLabelParser,
+    PIMMEventInfoParser,
+    PIMMMetaParser,
+    PIMMParticleCoordsParser,
+    PIMMParticleGraphParser,
+    PIMMParticleParser,
+    PIMMParticlePointsParser,
+    PIMMSegmentationParser,
+    PIMMTensorParser,
+)
+
+
+def test_aligned_charge_and_truth(raw):
+    """Charge overlaps share winners; unknown inputs keep an ignored target."""
+    parser = PIMMTensorParser("float32", voxel_size_mm=1, include_unlabeled=True)
+    data = parser(raw)
+    seg = PIMMSegmentationParser("float32", voxel_size_mm=1, include_unlabeled=True)(
+        raw
+    )
+    clust = PIMMClusterLabelParser("float32", voxel_size_mm=1, include_unlabeled=True)(
+        raw
+    )
+    np.testing.assert_array_equal(data.features[:, 0], [11, 3, 4, -1])
+    np.testing.assert_array_equal(seg.features[:, 0], [1, 0, 4, -1])
+    np.testing.assert_array_equal(data.coords, clust.coords)
+    np.testing.assert_array_equal(data.coords, seg.coords)
+    np.testing.assert_array_equal(clust.particles["particle"], [0, 1, 2])
+    np.testing.assert_array_equal(clust.particles["interaction"], [0, 0, 0])
+    np.testing.assert_array_equal(clust.particles["pid"], [2, 0, 2])
+    assert (
+        PIMMMetaParser("float32", voxel_size_mm=1, include_unlabeled=True)(raw)
+        is data.meta
+    )
+    assert len(raw["_pimm_prepared"]) == 1
+    particles = PIMMParticleParser("float32", voxel_size_mm=1, include_unlabeled=True)(
+        raw
+    )
+    assert all(np.isnan(p.energy_deposit) for p in particles)
+    assert particles[0].parent_track_id == -1
+    assert particles[1].pid == 0
+    assert particles[0].interaction_primary == 1
+    np.testing.assert_array_equal(particles[0].children_id, [1, 2])
+    np.testing.assert_array_equal(
+        PIMMParticleGraphParser("float32")(raw).index, [[0, 0], [1, 2]]
+    )
+    identity = PIMMEventInfoParser("float32")(raw)
+    assert identity.features.shape == (1, 2)
+    assert 12345 in identity.features
+
+
+def test_endpoints_and_missing_ancestry(raw):
+    """Missing endpoints remain unknown; -1 never indexes the final row."""
+    table = raw["pimm"]["particle"]
+    table["first_pos"][2] = np.nan
+    table["ancestor"][2] = table["parent"][2] = -1
+    table["fragment_instance"][2] = -1
+    coords = PIMMParticleCoordsParser("float32", voxel_size_mm=1)(raw)
+    assert np.isnan(coords.coordinate_data[2]).all()
+    particles = PIMMParticleParser("float32", voxel_size_mm=1)(raw)
+    assert particles[2].ancestor_track_id == -1
+    ppn = PIMMParticlePointsParser("float32", voxel_size_mm=1)(raw)
+    assert len(ppn.coords) == 3
+    assert ppn.features.shape[1] == 3
+    assert set(coords.coordinate_groups) == {"start", "end"}
+
+
+def test_empty_event(raw):
+    """Empty point clouds and tables retain stable dimensions."""
+    event = raw["pimm"]
+    for key, value in event["image"].items():
+        if isinstance(value, np.ndarray):
+            event["image"][key] = value[:0]
+    for key, value in event["particle"].items():
+        event["particle"][key] = value[:0]
+    for parser in (
+        PIMMTensorParser,
+        PIMMSegmentationParser,
+        PIMMClusterLabelParser,
+        PIMMParticleCoordsParser,
+        PIMMParticlePointsParser,
+    ):
+        assert len(parser("float32")(raw).features) == 0
+    assert len(PIMMParticleParser("float32")(raw)) == 0
+    assert PIMMParticleGraphParser("float32")(raw).index.shape == (2, 0)
+
+
+def test_endpoint_time_projection(raw):
+    """Use each endpoint's physical volume and time, preserving source truth."""
+    metadata = raw["pimm"]["metadata"]
+    metadata["pixel_geometry"] = [
+        dict(x_min_mm=-10, x_max_mm=0, drift_direction=-1, drift_velocity_mm_us=2),
+        dict(x_min_mm=0, x_max_mm=10, drift_direction=1, drift_velocity_mm_us=2),
+    ]
+    positions = np.array(
+        [
+            [-5, 1, 2, 1000],
+            [5, 1, 2, 2000],
+            [5, 1, 2, -1000],
+            [0, 1, 2, 1000],
+            [11, 1, 2, 1000],
+            [5, 1, 2, np.nan],
+            [5, np.nan, 2, 1000],
+        ]
+    )
+    original = positions.copy()
+    parser = PIMMParticleCoordsParser("float32", correct_endpoint_times=True)
+    shifted = parser.project_endpoints(positions, metadata)
+    np.testing.assert_allclose(shifted[:3, :3], [[-3, 1, 2], [1, 1, 2], [7, 1, 2]])
+    assert np.isnan(shifted[3:, :3]).all()
+    np.testing.assert_array_equal(shifted[:, 3], positions[:, 3])
+    np.testing.assert_array_equal(positions, original)
+    np.testing.assert_array_equal(
+        PIMMParticleCoordsParser("float32").project_endpoints(positions, metadata),
+        original,
+    )
+    assert parser.project_endpoints(positions[:0], metadata).shape == (0, 4)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("x_min_mm", np.nan),
+        ("x_max_mm", -1),
+        ("drift_direction", 0),
+        ("drift_velocity_mm_us", 0),
+    ],
+)
+def test_endpoint_time_projection_invalid_geometry(raw, field, value):
+    """Reject incomplete or invalid drift metadata rather than guess a shift."""
+    geometry = dict(x_min_mm=0, x_max_mm=10, drift_direction=1, drift_velocity_mm_us=2)
+    geometry[field] = value
+    parser = PIMMParticleCoordsParser("float32", correct_endpoint_times=True)
+    for volumes in ([geometry], []):
+        with pytest.raises(ValueError, match="valid pixel drift"):
+            parser.project_endpoints(np.zeros((1, 4)), {"pixel_geometry": volumes})
+
+
+def test_corrected_endpoint_products_agree(raw):
+    """PPN, coordinate labels and truth use one transform without shifting hits."""
+    geometry = raw["pimm"]["metadata"]["pixel_geometry"][0]
+    geometry.update(x_min_mm=0, x_max_mm=10, drift_velocity_mm_us=1)
+    table = raw["pimm"]["particle"]
+    table["first_pos"][0, 3] = 1000
+    table["last_pos"][0, 3] = 500
+    original = copy.deepcopy(raw)
+    kwargs = dict(dtype="float32", voxel_size_mm=1, correct_endpoint_times=True)
+    coords = PIMMParticleCoordsParser(**kwargs)(raw)
+    particles = PIMMParticleParser(**kwargs)(raw)
+    ppn = PIMMParticlePointsParser(**kwargs)(raw)
+    np.testing.assert_allclose(coords.coordinate_data[0], [1.5, 0.5, 0.5, 3, 0.5, 0.5])
+    np.testing.assert_allclose(ppn.coords[:2], coords.coordinate_data[0].reshape(2, 3))
+    np.testing.assert_allclose(particles[0].first_step, coords.coordinate_data[0, :3])
+    np.testing.assert_allclose(particles[0].last_step, coords.coordinate_data[0, 3:])
+    unshifted = PIMMParticleParser("float32", voxel_size_mm=1)(raw)
+    np.testing.assert_array_equal(particles[0].position, unshifted[0].position)
+    np.testing.assert_array_equal(particles[0].end_position, unshifted[0].end_position)
+    np.testing.assert_array_equal(
+        table["first_pos"], original["pimm"]["particle"]["first_pos"]
+    )
+    np.testing.assert_array_equal(
+        PIMMTensorParser(**kwargs)(raw).coords,
+        PIMMTensorParser("float32", voxel_size_mm=1)(original).coords,
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(voxel_size_mm=0),
+        dict(voxel_size_mm=np.nan),
+        dict(origin_mm=(0, 0)),
+        dict(origin_mm=(0, np.inf, 0)),
+    ],
+)
+def test_invalid_grid(kwargs):
+    """Reject grids that cannot define a detector-to-voxel transform."""
+    with pytest.raises(ValueError):
+        PIMMTensorParser("float32", **kwargs)
+
+
+@pytest.mark.parametrize(
+    "part,key,value",
+    [
+        ("image", "readout_type", "wire"),
+        ("metadata", "pixel_geometry", None),
+        ("metadata", "hit_x_from", "true_t0"),
+        ("metadata", "hit_energy", "energy"),
+        ("image", "energy", np.array([[np.nan]] * 5)),
+        ("image", "instance_fragment", np.array([[99]] * 5)),
+        ("image", "segment_motif", np.array([[8]] * 5)),
+        ("image", "energy", np.array([[1.0]])),
+    ],
+)
+def test_invalid_event(raw, part, key, value):
+    """Reject unsupported geometry, corrupt references and misaligned arrays."""
+    raw["pimm"][part][key] = value
+    with pytest.raises(ValueError):
+        PIMMTensorParser("float32")(raw)
+
+
+def test_batch_and_truth_round_trip(raw, tmp_path):
+    """Particle references shift per event and physical truth survives HDF5."""
+    from spine.config.factory import instantiate
+    from spine.construct import BuildManager
+    from spine.io.collate import CollateAll
+    from spine.io.dataset import PIMMDataset
+    from spine.io.read import HDF5Reader
+    from spine.io.unwrap import Unwrapper
+    from spine.io.write import HDF5Writer
+
+    from .conftest import FULL_SCHEMA
+
+    events = []
+    for index in range(2):
+        trees = copy.deepcopy(raw)
+        event = {
+            key: instantiate(
+                PIMMDataset.parser_dict,
+                dict(cfg, voxel_size_mm=1) if key != "event_info" else cfg,
+                dtype="float32",
+            )(trees)
+            for key, cfg in FULL_SCHEMA.items()
+        }
+        # Unlabelled hits do not contribute to truth objects.
+        event["index"] = index
+        events.append(event)
+    batch = CollateAll(data_keys=events[0])(events)
+    restored = Unwrapper()(batch)
+    BuildManager(True, True, True, mode="truth", units="cm")(restored)
+    assert len(restored["truth_particles"][0]) > 0
+    assert restored["truth_particles"][0][0].units == "cm"
+    path = tmp_path / "truth.h5"
+    writer = HDF5Writer(
+        file_name=str(path),
+        keys=list(FULL_SCHEMA)
+        + ["truth_fragments", "truth_particles", "truth_interactions"],
+        format_version=2,
+    )
+    writer(restored, {})
+    writer.finalize()
+    writer.close()
+    reloaded = HDF5Reader(file_keys=str(path))[0]
+    assert len(reloaded["truth_particles"]) == len(restored["truth_particles"][0])
+
+
+def test_unavailable_truth_and_ppn_rejection(raw):
+    """Unknown vertices and unsupported or missing endpoints do not become targets."""
+    event = raw["pimm"]
+    event["interaction"] = {}
+    table = event["particle"]
+    table.pop("parent_track_id")
+    table["instance_sem_type"][0] = 5
+    table["first_pos"][1] = np.nan
+    assert len(PIMMParticlePointsParser("float32")(raw).features) == 0
+    assert all(
+        np.isnan(p.ancestor_position).all() for p in PIMMParticleParser("float32")(raw)
+    )
+
+
+def test_opposite_drift_volumes(raw):
+    """Different anode faces map identical ticks to opposite physical positions."""
+    geometry = raw["pimm"]["metadata"]["pixel_geometry"]
+    geometry.append(
+        dict(geometry[0], x_anode_mm=10.0, drift_direction=1, reference_tick=1.0)
+    )
+    hits = raw["pimm"]["image"]
+    hits["planes"].append("volume_1_Pixel")
+    hits["plane_id"][1] = 1
+    positions = PIMMTensorParser._coordinates(hits, raw["pimm"]["metadata"])
+    np.testing.assert_allclose(positions[0], [0.5, 0.5, 0.5])
+    np.testing.assert_allclose(positions[1], [9.5, 0.5, 0.5])
+
+
+def test_unlabelled_voxels_excluded_for_training(raw):
+    """Explicit truth filtering retains charge in labelled overlaps."""
+    tensor = PIMMTensorParser("float32", voxel_size_mm=1, include_unlabeled=False)(raw)
+    labels = PIMMSegmentationParser(
+        "float32", voxel_size_mm=1, include_unlabeled=False
+    )(raw)
+    np.testing.assert_array_equal(tensor.features[:, 0], [11, 3, 4])
+    assert np.all(labels.features >= 0)
+    raw["pimm"]["image"]["segment_motif"][:] = -1
+    raw.pop("_pimm_prepared")
+    assert len(PIMMTensorParser("float32", include_unlabeled=False)(raw).features) == 0

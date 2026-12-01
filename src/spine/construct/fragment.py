@@ -270,6 +270,12 @@ class FragmentBuilder(BuilderBase):
                     particle = particles[part_id]
                     fragment = TruthFragment(**particle.as_dict(include_derived=False))
 
+                    # Expose collected-step positions through the same geometry
+                    # fields used by reconstructed fragments and truth particles.
+                    fragment.start_point = np.copy(particle.first_step)
+                    if fragment.shape == TRACK_SHP:
+                        fragment.end_point = np.copy(particle.last_step)
+
                     # Override the indexes of the fragment but preserve them
                     fragment.orig_id = part_id
                     fragment.orig_group_id = particle.group_id
