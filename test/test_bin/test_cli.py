@@ -18,7 +18,8 @@ def test_main_updates_reader_config_and_runs(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(cli_module, "resolve_config_path", lambda cfg, current_dir: cfg)
 
-    def load_config(cfg_path):
+    def load_config(cfg_path, *, download=True):
+        assert download is False
         print("Resource:      /cache/model.ckpt (cached)")
         return {
             "base": {},
@@ -92,7 +93,7 @@ def test_main_updates_loader_dataset(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda cfg_path: {
+        lambda cfg_path, **kwargs: {
             "io": {"loader": {"dataset": {"file_keys": ["stale.root"]}}},
             "model": {},
         },
@@ -131,7 +132,7 @@ def test_main_routes_cache_input_and_output_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "base": {},
             "io": {
                 "loader": {"dataset": {"name": "cache", "path": "old"}},
@@ -173,7 +174,7 @@ def test_main_rejects_cache_output_directory_options(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "base": {},
             "io": {
                 "reader": {"file_keys": "input.h5"},
@@ -209,7 +210,7 @@ def test_main_requires_model_for_module_weights(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {"io": {"reader": {}}},
+        lambda _path, **kwargs: {"io": {"reader": {}}},
     )
 
     with pytest.raises(KeyError, match="requires a `model` block"):
@@ -242,7 +243,7 @@ def test_main_exports_weights_without_running_driver(monkeypatch, tmp_path, caps
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "model": {"modules": {"encoder": {}}},
         },
     )
@@ -344,7 +345,7 @@ def test_main_updates_composite_loader_sources(
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {"io": {"loader": {"dataset": dataset}}, "model": {}},
+        lambda _path, **kwargs: {"io": {"loader": {"dataset": dataset}}, "model": {}},
     )
     monkeypatch.setattr("spine.main.run", lambda cfg: captured.setdefault("cfg", cfg))
 
@@ -406,7 +407,7 @@ def test_main_applies_runtime_resource_overrides(
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "base": {
                 "epochs": 2.0,
                 "iterations": 20,
@@ -475,7 +476,7 @@ def test_main_disables_tensorboard(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "base": {"tensorboard": {"flush_secs": 5}},
             "io": {"reader": {}},
             "model": {},
@@ -514,7 +515,7 @@ def test_main_enables_tensorboard_with_custom_directory(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "base": {"tensorboard": False},
             "io": {"reader": {}},
             "model": {},
@@ -569,7 +570,7 @@ def test_main_overrides_validation_source(
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "io": {"loader": {"dataset": {"file_keys": ["train.root"]}}},
             "model": {},
             "train": {},
@@ -621,7 +622,7 @@ def test_main_overrides_composite_validation_sources(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "io": {
                 "loader": {
                     "dataset": {
@@ -681,7 +682,7 @@ def test_main_rejects_validation_source_for_inference(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {"io": {"reader": {}}, "model": {}},
+        lambda _path, **kwargs: {"io": {"reader": {}}, "model": {}},
     )
 
     with pytest.raises(ValueError, match="Validation dataset overrides"):
@@ -714,7 +715,7 @@ def test_main_validates_validation_source_overrides(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "io": {"loader": {"dataset": {"file_keys": ["train.root"]}}},
             "model": {},
             "validation": {},
@@ -748,7 +749,7 @@ def test_main_validates_validation_source_overrides(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "io": {"loader": {"dataset": {"file_keys": ["train.root"]}}},
             "model": {},
             "validation": "invalid",
@@ -766,7 +767,7 @@ def test_main_validates_runtime_resource_overrides(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {"base": {}, "io": {"reader": {}}, "model": {}},
+        lambda _path, **kwargs: {"base": {}, "io": {"reader": {}}, "model": {}},
     )
     common = {
         "config": str(config_path),
@@ -811,7 +812,7 @@ def test_main_converts_to_inference_before_cli_overrides(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "base": {},
             "train": {},
             "io": {"reader": {"file_keys": ["training.root"]}},
@@ -862,7 +863,7 @@ def test_main_applies_resume_override(monkeypatch, tmp_path, resume):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "base": {},
             "io": {"reader": {}},
             "model": {},
@@ -902,7 +903,7 @@ def test_main_rejects_resume_without_training(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda _path: {"io": {"reader": {}}, "model": {}},
+        lambda _path, **kwargs: {"io": {"reader": {}}, "model": {}},
     )
 
     with pytest.raises(KeyError, match="requires a `train` block"):
@@ -936,7 +937,7 @@ def test_main_warns_when_output_options_have_no_writer(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda cfg_path: {"io": {"reader": {}}, "model": {}},
+        lambda cfg_path, **kwargs: {"io": {"reader": {}}, "model": {}},
     )
     monkeypatch.setattr("spine.main.run", lambda cfg: captured.setdefault("cfg", cfg))
 
@@ -969,7 +970,9 @@ def test_main_validation_errors(monkeypatch, tmp_path):
 
     monkeypatch.setattr(cli_module, "resolve_config_path", lambda cfg, current_dir: cfg)
 
-    monkeypatch.setattr(cli_module, "load_config_file", lambda cfg_path: {"base": {}})
+    monkeypatch.setattr(
+        cli_module, "load_config_file", lambda cfg_path, **kwargs: {"base": {}}
+    )
     with pytest.raises(KeyError, match="`io` block"):
         cli_module.main(
             config=str(config_path),
@@ -992,7 +995,7 @@ def test_main_validation_errors(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda cfg_path: {"base": {}, "io": {}, "model": {}},
+        lambda cfg_path, **kwargs: {"base": {}, "io": {}, "model": {}},
     )
     with pytest.raises(KeyError, match="`loader` or `reader`"):
         cli_module.main(
@@ -1016,7 +1019,7 @@ def test_main_validation_errors(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda cfg_path: {"base": {}, "io": {"loader": {}}, "model": {}},
+        lambda cfg_path, **kwargs: {"base": {}, "io": {"loader": {}}, "model": {}},
     )
     with pytest.raises(AssertionError, match="dataset"):
         cli_module.main(
@@ -1040,7 +1043,7 @@ def test_main_validation_errors(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda cfg_path: {"base": {}, "io": {"reader": {}}, "model": {}},
+        lambda cfg_path, **kwargs: {"base": {}, "io": {"reader": {}}, "model": {}},
     )
     with pytest.raises(KeyError, match="--weight_prefix"):
         cli_module.main(
@@ -1064,7 +1067,7 @@ def test_main_validation_errors(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_module,
         "load_config_file",
-        lambda cfg_path: {"base": {}, "io": {"reader": {}}, "model": {}},
+        lambda cfg_path, **kwargs: {"base": {}, "io": {"reader": {}}, "model": {}},
     )
     with pytest.raises(ValueError, match="Invalid override format"):
         cli_module.main(
@@ -1288,3 +1291,140 @@ def test_cli_parses_module_weights(monkeypatch):
         "graph_spice=spice.ckpt",
     ]
     assert calls[0]["export_weights"] == "composed.ckpt"
+
+
+def test_continuation_capability_does_not_construct_run(monkeypatch, capsys):
+    """The production preflight can query support without loading a model."""
+    monkeypatch.setattr(cli_module.sys, "argv", ["spine", "--continuation-contract"])
+    monkeypatch.setattr(
+        cli_module, "build_parser", lambda: pytest.fail("Parser not needed")
+    )
+    cli_module.cli()
+    assert capsys.readouterr().out == "2\n"
+
+
+@pytest.mark.parametrize("rank", [None, "0", "1", "4"])
+def test_startup_banner_only_on_global_rank_zero(monkeypatch, capsys, rank):
+    """Every worker loads/runs its config, but only rank zero prints identity."""
+    if rank is None:
+        monkeypatch.delenv("RANK", raising=False)
+    else:
+        monkeypatch.setenv("RANK", rank)
+    monkeypatch.setenv("WORLD_SIZE", "8")
+    monkeypatch.setattr(
+        cli_module, "resolve_config_path", lambda *args, **kwargs: "config.yaml"
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "load_config_file",
+        lambda *args, **kwargs: {"base": {}, "io": {"reader": {}}},
+    )
+    configs = []
+    monkeypatch.setattr("spine.main.run", configs.append)
+    cli_module.main(
+        config="config.yaml",
+        source=None,
+        source_list=None,
+        output=None,
+        output_dir=None,
+        output_suffix=None,
+        n=None,
+        nskip=None,
+        entry_list=None,
+        skip_entry_list=None,
+        log_dir=None,
+        weight_prefix=None,
+        weight_path=None,
+        weight_list=None,
+        config_overrides=None,
+    )
+    output = capsys.readouterr().out
+    assert ("Startup" in output) == (rank in (None, "0"))
+    assert ("██████████" in output) == (rank in (None, "0"))
+    assert len(configs) == 1
+
+
+@pytest.mark.parametrize("export", [False, True])
+@pytest.mark.parametrize("override", ["none", "weight", "module", "generic", "yaml"])
+def test_downloads_resolve_after_overrides(monkeypatch, tmp_path, export, override):
+    """Only surviving included resources are fetched before run or export."""
+    (tmp_path / "model.yaml").write_text(
+        "model:\n"
+        "  weight_path: !download https://example.com/full.ckpt\n"
+        "  modules:\n"
+        "    encoder:\n"
+        "      weight_path: !download https://example.com/module.ckpt\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "include: [model.yaml]\n"
+        "io: {reader: {}}\n"
+        "resources: !include resources.yaml\n"
+        + (
+            "override:\n  model.weight_path: local.ckpt\n" if override == "yaml" else ""
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "resources.yaml").write_text(
+        "tables:\n- file: !download {url: 'https://example.com/table', hash: abc123}\n",
+        encoding="utf-8",
+    )
+    calls = []
+    captured = {}
+
+    def download(url, expected_hash=None):
+        calls.append((url, expected_hash))
+        return "/cache/" + url.rsplit("/", 1)[1]
+
+    monkeypatch.setattr("spine.config.loader.download_from_url", download)
+    monkeypatch.setattr("spine.main.run", lambda cfg: captured.update(cfg=cfg))
+    monkeypatch.setattr(
+        "spine.model.export_model_weights",
+        lambda cfg, path: captured.update(cfg=cfg) or "digest",
+    )
+    kwargs = dict.fromkeys(
+        [
+            "source",
+            "source_list",
+            "output",
+            "output_dir",
+            "output_suffix",
+            "n",
+            "nskip",
+            "entry_list",
+            "skip_entry_list",
+            "log_dir",
+            "weight_prefix",
+            "weight_path",
+            "weight_list",
+            "config_overrides",
+        ]
+    )
+    if override == "weight":
+        kwargs["weight_path"] = "local.ckpt"
+    elif override == "module":
+        kwargs["module_weight"] = ["encoder=local.ckpt"]
+    elif override == "generic":
+        kwargs["weight_path"] = "dedicated.ckpt"
+        kwargs["config_overrides"] = ["model.weight_path=local.ckpt"]
+    if export:
+        kwargs["export_weights"] = "export.ckpt"
+    cli_module.main(config=str(config), **kwargs)
+
+    expected = [("https://example.com/table", "abc123")]
+    if override not in ("weight", "generic", "yaml"):
+        expected.append(("https://example.com/full.ckpt", None))
+    if override != "module":
+        expected.append(("https://example.com/module.ckpt", None))
+    assert sorted(calls) == sorted(expected)
+    cfg = captured["cfg"]
+    assert cfg["resources"] == {"tables": [{"file": "/cache/table"}]}
+    assert cfg["model"]["weight_path"] == (
+        "local.ckpt"
+        if override in ("weight", "generic", "yaml")
+        else "/cache/full.ckpt"
+    )
+    assert cfg["model"]["modules"]["encoder"]["weight_path"] == (
+        "local.ckpt" if override == "module" else "/cache/module.ckpt"
+    )

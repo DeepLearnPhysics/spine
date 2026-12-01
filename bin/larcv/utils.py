@@ -27,9 +27,11 @@ def resolve_sources(source: Sequence[str] | None, source_list: str | None) -> li
     """
     if source_list is not None:
         with open(source_list, "r", encoding="utf-8") as source_file:
-            return source_file.read().splitlines()
+            source = [line.strip() for line in source_file if line.strip()]
     if source is None:
         raise ValueError("Either `source` or `source_list` must be provided.")
+    if not source:
+        raise ValueError("The input source list is empty.")
     return list(source)
 
 
@@ -72,7 +74,10 @@ def get_tree_key(root_file: Any, tree_name: str | None = None) -> str:
     if tree_name is not None:
         return f"{tree_name}_tree"
 
-    return list_tree_keys(root_file)[0]
+    keys = list_tree_keys(root_file)
+    if not keys:
+        raise ValueError("No LArCV trees found in the input file.")
+    return keys[0]
 
 
 def get_branch_key(tree_key: str) -> str:
@@ -88,7 +93,7 @@ def get_branch_key(tree_key: str) -> str:
     str
         Matching branch key ending in ``"_branch"``.
     """
-    return tree_key.replace("_tree", "_branch")
+    return tree_key.removesuffix("_tree") + "_branch"
 
 
 def get_tree(root_file: Any, tree_key: str) -> Any:

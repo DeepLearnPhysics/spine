@@ -17,7 +17,7 @@ from .download import download_from_url
 from .errors import ConfigIncludeError
 from .operations import apply_overrides_and_removals
 
-__all__ = ["ConfigLoader", "DownloadTag", "resolve_config_path"]
+__all__ = ["ConfigLoader", "DownloadTag", "resolve_config_path", "resolve_downloads"]
 
 
 def resolve_config_path(
@@ -126,6 +126,36 @@ class DownloadTag:
             This method does not return anything
         """
         self.value = value
+
+
+def resolve_downloads(value: Any) -> Any:
+    """Resolve surviving download tags after configuration overrides.
+
+    Parameters
+    ----------
+    value : Any
+        Composed configuration, or a nested configuration value.
+
+    Returns
+    -------
+    Any
+        Configuration with download tags replaced by cached local paths.
+        Dictionaries and lists are traversed without mutating the input.
+    """
+    if isinstance(value, DownloadTag):
+        data = value.value
+        if isinstance(data, str):
+            return download_from_url(data)
+        if not isinstance(data, dict) or not data.get("url"):
+            raise ConfigIncludeError(
+                "!download requires either a URL string or a dict with 'url' key"
+            )
+        return download_from_url(data["url"], expected_hash=data.get("hash"))
+    if isinstance(value, dict):
+        return {key: resolve_downloads(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [resolve_downloads(item) for item in value]
+    return value
 
 
 class ConfigLoader(yaml.SafeLoader):

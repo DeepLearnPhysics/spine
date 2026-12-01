@@ -1103,7 +1103,7 @@ def main(
         )
 
     # Write YAML file
-    output_path = output if output else source.replace(".txt", "_tpc.yaml")
+    output_path = output if output else os.path.splitext(source)[0] + "_tpc.yaml"
     with open(output_path, "w", encoding="utf-8") as f:
         yaml.dump(yaml_data, f, default_flow_style=None, sort_keys=False)
     print(f"\nYAML file written to: {output_path}")

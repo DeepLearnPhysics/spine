@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 
 import numpy as np
@@ -47,7 +48,7 @@ def main(
     # Loop over the list of files in the input, count the tree entries for each
     print(f"\nCounting entries in every tree of {len(source)} files.")
     keys_list, unique_counts = [], []
-    for file_path in tqdm(source):
+    for file_path in tqdm(source, file=sys.stdout):
         # Count the number of entries in each tree
         try:
             f = TFile(file_path)
@@ -70,7 +71,7 @@ def main(
     # Loop over the list of keys/counts for each file in the input
     print(f"\nChecking validity of {len(source)} file(s).")
     bad_files = []
-    for idx, file_path in enumerate(tqdm(source)):
+    for idx, file_path in enumerate(tqdm(source, file=sys.stdout)):
         # Check that there is only one entry count and it's non-zero, and
         # that the list of keys matches expectation
         if (

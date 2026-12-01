@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 import tempfile
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from larcv import larcv  # pylint: disable=W0611
@@ -61,12 +63,12 @@ def initialize_manager(
         suffix is None or not overwrite
     ), "No point in providing a suffix if the original file is overwritten."
     if suffix is not None:
-        out_path = out_path.replace(".root", f"_{suffix}.root")
+        out_path = str(Path(out_path).with_name(f"{Path(out_path).stem}_{suffix}.root"))
     elif overwrite:
-        out_path = out_path.replace(".root", "_tmp.root")
+        out_path = str(Path(out_path).with_name(f"{Path(out_path).stem}_tmp.root"))
 
     # Check that the output file does is not the same as the original file
-    if file_path == out_path:
+    if os.path.realpath(file_path) == os.path.realpath(out_path):
         raise ValueError(
             "The input file name and the output file name are the same. "
             "This is not allowed by the LArCV IOManager."
@@ -84,7 +86,8 @@ def initialize_manager(
 
     # Initialize the IOManager
     manager = larcv.IOManager(tmp.name)
-    manager.initialize()
+    if not manager.initialize():
+        raise RuntimeError(f"Could not initialize LArCV I/O for {file_path}")
 
     return manager, out_path
 
@@ -147,7 +150,8 @@ def main(
 
     # Loop over the list of files in the input
     print("\nUpdating the run numbers of input files.")
-    for idx, file_path in enumerate(tqdm(source)):
+    for idx, file_path in enumerate(tqdm(source, file=sys.stdout)):
+        tqdm.write(f"- Updating run IDs in: {file_path}")
         # Initialize the input/output processes
         io, out_path = initialize_manager(file_path, dest, overwrite, suffix)
 
@@ -155,10 +159,14 @@ def main(
         num_entries = io.get_n_entries()
         for e in range(num_entries):
             # Read existing content
-            io.read_entry(e)
+            if not io.read_entry(e):
+                raise RuntimeError(f"Could not read entry {e} of {file_path}")
 
             # Fetch the run, subrun and event numbers
-            io.get_data(e)
+            # read_entry only selects an entry. Load the first producer to
+            # establish its ID; save_entry loads all other products in kBOTH.
+            # get_data takes a producer ID, never an event index.
+            io.get_data(0)
             event_id = io.event_id()
             run, subrun, event = event_id.run(), event_id.subrun(), event_id.event()
 
@@ -175,7 +183,8 @@ def main(
                 io.set_id(run + offset, subrun, event)
 
             # Save
-            io.save_entry()
+            if not io.save_entry():
+                raise RuntimeError(f"Could not save entry {e} of {file_path}")
 
         # Finalize
         io.finalize()
@@ -187,7 +196,9 @@ def main(
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the command-line argument parser."""
-    parser = argparse.ArgumentParser(description="Check dataset validity")
+    parser = argparse.ArgumentParser(
+        description="Update run numbers in LArCV ROOT files"
+    )
 
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument(

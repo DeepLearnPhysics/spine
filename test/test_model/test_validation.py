@@ -268,8 +268,9 @@ def test_best_checkpoint_tracks_and_restores_progress():
         BestCheckpoint(path=1)
 
 
+@pytest.mark.parametrize("log_ranks", [False, True])
 def test_validation_manager_runs_fraction_logs_and_updates_stopping(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, log_ranks
 ):
     """Validation should average scalar outputs over the deterministic fraction."""
 
@@ -307,6 +308,16 @@ def test_validation_manager_runs_fraction_logs_and_updates_stopping(
         def evaluate(data, iteration):
             return {"loss": data["value"] + iteration, "prediction": [1, 2]}
 
+    summaries = []
+    original = validation_mod.LogManager.log_stdout_summary
+
+    def summary(*args, **kwargs):
+        summaries.append(kwargs["log_ranks"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        validation_mod.LogManager, "log_stdout_summary", staticmethod(summary)
+    )
     monkeypatch.setattr(validation_mod, "IOManager", FakeIO)
     manager = ValidationManager(
         {
@@ -323,10 +334,12 @@ def test_validation_manager_runs_fraction_logs_and_updates_stopping(
         distributed=False,
         seed=1,
         log_dir=str(tmp_path),
+        log_ranks=log_ranks,
     )
 
     metrics = manager.run(iteration=2, epoch=0.75)
     assert metrics == {"loss": 4.0}
+    assert summaries == [log_ranks, log_ranks]
     log = tmp_path / "validation_log-0000003.csv"
     log_df = np.genfromtxt(log, delimiter=",", names=True)
     assert log_df.shape == (2,)
@@ -381,7 +394,15 @@ def test_validation_manager_validates_runtime_options(monkeypatch):
         ValidationManager({"file_keys": "val.root", "fraction": "half"}, **kwargs)
     with pytest.raises(TypeError, match="validation.initial"):
         ValidationManager({"file_keys": "val.root", "initial": "yes"}, **kwargs)
-    assert ValidationManager({"file_keys": "val.root"}, **kwargs).initial
+    # Fresh random weights skip the baseline unless explicitly requested.
+    assert not ValidationManager({"file_keys": "val.root"}, **kwargs).initial
+    assert ValidationManager(
+        {"file_keys": "val.root", "initial": True}, **kwargs
+    ).initial
+    # Both full-model and module-only imports retain baseline validation.
+    for source in ({"module": "<root>"}, {"module": "backbone"}):
+        model.loaded_weight_sources = [source]
+        assert ValidationManager({"file_keys": "val.root"}, **kwargs).initial
     assert not ValidationManager(
         {"file_keys": "val.root", "initial": False}, **kwargs
     ).initial
@@ -536,3 +557,29 @@ def test_validation_run_reduces_distributed_scalar_metrics(monkeypatch):
     assert not manager.update_early_stopping({"loss": 1.0})
     assert not manager.update_best_checkpoint({"loss": 1.0})
     assert manager.checkpoint_state({"loss": 1.0}) == {"metrics": {"loss": 1.0}}
+
+
+@pytest.mark.parametrize("distributed", [False, True])
+def test_resumed_validation_archives_future_boundary(tmp_path, distributed):
+    manager = ValidationManager.__new__(ValidationManager)
+    manager.log_dir = str(tmp_path)
+    manager.distributed = distributed
+    manager.rank = 2
+    manager.prefix_log = False
+    manager.overwrite_log = False
+    manager.csv_buffer_size = 1
+    manager.log_gpu_memory = False
+    manager.model = SimpleNamespace(resume_training=True)
+    suffix = "_proc2" if distributed else ""
+    path = tmp_path / f"validation{suffix}_log-0056250.csv"
+    path.write_text("old validation\n")
+    # This is ordinary scheduled validation after a rollback, not pending replay.
+    logger = manager.initialize_log(56249)
+    logger.close()
+    archives = list(tmp_path.glob(path.name + ".interrupted-*"))
+    assert len(archives) == 1
+    assert archives[0].read_text() == "old validation\n"
+    manager.model.resume_training = False
+    path.write_text("fresh run collision")
+    with pytest.raises(FileExistsError):
+        manager.initialize_log(56249)

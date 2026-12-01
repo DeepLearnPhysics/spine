@@ -2,10 +2,139 @@
 
 ## [Unreleased]
 
+### Fixed
+- Route utility-script progress bars and filter scan progress to stdout and load a valid producer when
+  updating LArCV run IDs, rather than treating the event index as a producer ID.
+- Reject failed LArCV reads/writes, empty source lists and unreadable first events;
+  preserve tree-name suffixes and input paths when deriving output names.
+- Honor HDF5 event-list selections and ROOT output types in output validation,
+  and avoid selecting ROOT metadata objects as event trees.
+- Derive geometry output names safely for alternative input-file extensions.
+
+## [1.5.7] - 2026-11-29
+
+### Fixed
+- Batch TensorBoard scalars into one event per iteration to reduce event-queue
+  backpressure on slow filesystems, preserving all metric values and steps.
+  NERSC validation reduced TensorBoard logging time from 83.7 to 2.27 seconds
+  over 1,000 profiled steps; ordinary training windows ran 2.1–2.7 times faster.
+
+## [1.5.6] - 2026-11-28
+
+### Fixed
+- Archive colliding training and validation CSV segments during checkpoint
+  recovery, including initial-checkpoint retries and later validation replay.
+
+## [1.5.5] - 2026-11-28
+
+### Fixed
+- Preserve empty cached particle-table fields, shapes, and dtypes during HDF5
+  reads, preventing mixed empty/nonempty training batches from failing collation.
+
+## [1.5.4] - 2026-11-27
+
+### Fixed
+- Resume interrupted validation without trying to log a nonexistent training
+  batch, preventing `KeyError: index` before validation replay.
+
+## [1.5.3] - 2026-11-25
+
+### Fixed
+- Preserve the epoch offset of saved sampler suffixes across repeated resumes,
+  preventing skipped samples and early DataLoader exhaustion. Reject inconsistent
+  legacy suffixes with an actionable checkpoint-recovery error.
+
+## [1.5.2] - 2026-11-24
+
+### Fixed
+- Separate checkpoint and validation-completion sections from preceding
+  progress summaries with a blank line. Keep iteration logging frequency,
+  CSV output, and training behavior unchanged (#197).
+
+## [1.5.1] - 2026-11-24
+
+### Fixed
+- Print the CLI banner and startup header only on global rank zero under
+  external distributed launchers, avoiding duplicate startup output (#196).
+
+### Changed
+- Use compact two-line distributed progress summaries bounded to 100 columns,
+  with rank timing/memory ranges and mean loss/accuracy. Keep per-iteration
+  logging and per-rank CSV records unchanged; select detailed tables with
+  `base.log_ranks: true`, including during on-the-fly validation (#196).
+- Gather numeric tensors for compact progress and remove the redundant logging
+  barrier. S3DF two-node/eight-GPU testing showed no measurable penalty for
+  frequent compact logging versus logging every 100 steps in one trial (#196).
+
+## [1.5.0] - 2026-11-18
+
 ### Added
+- **Training continuation across allocations**: Add native continuation capability
+  2 for the spine-prod controller, distinguishing recoverable allocation pauses
+  from scientific completion. Publish checksum-verified outcomes after cleanup
+  and preserve optimizer, scheduler, RNG/loader progress, validation history,
+  early-stopping patience and best-checkpoint selection (#194).
+- **Interrupted validation replay**: Pause collectively at validation batch
+  boundaries, discard partial metrics, and replay unfinished validation before
+  further training, including when the training limit has already been reached.
+  Preserve interrupted logs for diagnosis (#194).
+
+### Fixed
+- Keep scheduled checkpoint and validation cadence anchored to global iteration
+  zero across training resumes.
+- Save the current iteration when an allocation pause arrives during logging,
+  rather than exiting without a fresh checkpoint.
+- Reject continuation resumes with missing rank runtime state or changed world
+  size, and validate checkpoint integrity before publishing an outcome.
+
+### Changed
+- When `validation.initial` is omitted, initial validation now runs for loaded
+  model/module weights and is skipped for random initialization. Explicit
+  `true` or `false` values retain precedence; resumed training retains its
+  validation history and does not repeat the baseline.
+
+### Migration notes
+- Continuation is opt-in and requires a compatible submission controller; the
+  runtime does not submit scheduler jobs itself. Verify support with
+  `spine --continuation-contract` (expected output: `2`). The outcome JSON schema
+  remains version 1.
+- Set `validation.initial: true` to preserve the previous default for randomly
+  initialized training. Set it to `false` to skip baseline validation for loaded
+  weights.
+- Allocation-only checkpoints do not force validation or update best-selection
+  or early-stopping patience. A pause is not successful scientific completion.
+- Multi-rank checkpoint/restart and downstream release should be exercised on
+  each deployment site. Interrupted-validation replay and Polaris still need
+  fresh site integration validation.
+
+## [1.4.5] - 2026-11-07
+
+### Fixed
+- **GrapPA CNN encoders**: Accept structured `ClusterLabelBatch` inputs in node,
+  edge and global CNN encoders by unwrapping their sparse tensor representation.
+  Fix the missing `batch_col` error during training and validation without
+  changing configuration or modifying input labels.
+- Restore the live documentation badge through Shields.io.
+
+### Added
+- **Distance-aware segmentation reports**: Add segmentation metrics binned by
+  distance to interaction vertices, shared classification F1 metrics and
+  optional event-bootstrap confidence intervals (#189).
 - `spine-filter scan` now reports total files, scanned/reused completion counts,
   percentages and elapsed time as workers finish, with 30-second status lines
   while waiting. Output is flushed to batch logs; `--quiet` suppresses progress.
+
+### Tests
+- Cover structured-label CNN node, directed-edge, undirected-edge, empty-edge
+  and global encoding, including tensor-input equivalence and input preservation.
+- Cover distance-based segmentation, shared classification metrics and
+  event-bootstrap intervals (#189).
+
+### Migration notes
+- Existing GrapPA CNN configurations require no changes.
+- Event-bootstrap intervals are opt-in through the report provider's `bootstrap`
+  configuration. Distance reports require the corresponding distance-binned
+  analyzer output.
 
 ## [1.4.4] - 2026-10-29
 

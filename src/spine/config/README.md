@@ -113,6 +113,11 @@ The `!download` tag automatically downloads and caches remote files:
 - **Production ready**: Ideal for model weights and large reference files
 - **Override**: Set `$SPINE_CACHE_DIR` to use a custom cache location
 
+The run CLI resolves downloads after configuration composition and command-line
+overrides (including `--weight-path`, `--module-weight`, and `--set`). Replaced
+resources are not downloaded. This also applies to `--export-weights`. Direct
+`load_config` / `load_config_file` calls retain eager downloads by default.
+
 Benefits for production:
 - Fully reproducible: exact weight URLs in version control
 - No manual downloads: users run configs directly

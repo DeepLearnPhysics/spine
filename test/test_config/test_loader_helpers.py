@@ -8,7 +8,12 @@ import yaml
 from spine.config.api import META_KEY, META_LIST_APPEND, META_STRICT
 from spine.config.errors import ConfigCycleError, ConfigIncludeError
 from spine.config.load import load_config_file, load_config_recursive
-from spine.config.loader import ConfigLoader, DownloadTag, resolve_config_path
+from spine.config.loader import (
+    ConfigLoader,
+    DownloadTag,
+    resolve_config_path,
+    resolve_downloads,
+)
 
 
 class TestLoadHelpers:
@@ -401,3 +406,21 @@ class TestLoaderHelpers:
         result = loader.include(node)
 
         assert result == {"items": ["a", "b"]}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [42, {}, {"hash": "abc123"}, {"url": ""}, {"url": None}],
+    ids=["invalid-type", "empty-mapping", "missing-url", "empty-url", "null-url"],
+)
+def test_resolve_downloads_rejects_invalid_tags(monkeypatch, value):
+    """Malformed deferred resources must fail before any download is attempted."""
+    monkeypatch.setattr(
+        "spine.config.loader.download_from_url",
+        lambda *args, **kwargs: pytest.fail("Invalid resources must not be downloaded"),
+    )
+    with pytest.raises(
+        ConfigIncludeError,
+        match="!download requires either a URL string or a dict with 'url' key",
+    ):
+        resolve_downloads({"resources": [DownloadTag(value)]})

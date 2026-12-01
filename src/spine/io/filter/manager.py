@@ -381,7 +381,8 @@ def scan_sources(
         Regenerate records even when their identity and schema are valid.
     progress : bool, default False
         Print flushed file-completion updates and 30-second status lines to
-        stderr. Uses isolated worker processes even with one worker.
+        stdout. Failures go to stderr. Uses isolated worker processes even
+        with one worker.
 
     Returns
     -------
@@ -428,8 +429,8 @@ def _scan_with_progress(
 ) -> list[tuple[str, str, bool]]:
     """Report completions without waiting for an earlier, slower source.
 
-    The parent owns stderr so concurrent ROOT workers cannot interleave status
-    lines. Results retain source order regardless of completion order. Periodic
+    The parent emits progress lines on stdout and failure reports on stderr.
+    Results retain source order regardless of completion order. Periodic
     status lines also cover time spent scanning a single large source.
     """
     total = len(arguments)
@@ -439,18 +440,18 @@ def _scan_with_progress(
     print(
         f"[spine-filter] Scanning {total} files with {workers} workers "
         "(compatible records will be reused).",
-        file=sys.stderr,
+        file=sys.stdout,
         flush=True,
     )
 
-    def report(detail: str) -> None:
+    def report(detail: str, *, error: bool = False) -> None:
         elapsed = time.monotonic() - started
         percent = 100.0 * completed / total if total else 100.0
         print(
             f"[spine-filter] {completed}/{total} files ({percent:.1f}%) | "
             f"{completed - reused} scanned, {reused} reused | "
             f"{elapsed:.0f}s elapsed | {detail}",
-            file=sys.stderr,
+            file=sys.stderr if error else sys.stdout,
             flush=True,
         )
 
@@ -468,7 +469,7 @@ def _scan_with_progress(
                 try:
                     result = future.result()
                 except Exception:
-                    report(f"FAILED: {arguments[index][1]}")
+                    report(f"FAILED: {arguments[index][1]}", error=True)
                     raise
                 results[index] = result
                 completed += 1
