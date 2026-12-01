@@ -19,7 +19,7 @@ from spine.bin.info import get_version, show_info
 from spine.bin.weight import apply_module_weight_overrides
 from spine.config import apply_overrides, load_config_file, to_inference_config
 from spine.config.factory import resolve_module_provider
-from spine.config.loader import resolve_config_path
+from spine.config.loader import resolve_config_path, resolve_downloads
 from spine.logging import configure_rank_logging
 
 
@@ -183,13 +183,9 @@ def main(
     # Load the configuration tools to find the appropriate config file
     cfg_file = resolve_config_path(config, current_dir=os.getcwd())
 
-    # Load the configuration file using the advanced loader
-    cfg = load_config_file(cfg_file)
-
-    # Resource-resolution messages belong to the startup section. Close it
-    # explicitly before runtime initialization begins.
-    if main_process:
-        print()
+    # Preserve downloads until composition and CLI overrides select the
+    # resources that will actually be used.
+    cfg = load_config_file(cfg_file, download=False)
 
     # If there is no base block, build one
     if "base" not in cfg:
@@ -261,6 +257,9 @@ def main(
         from spine.model import export_model_weights
 
         cfg = apply_overrides(cfg, config_overrides)
+        cfg = resolve_downloads(cfg)
+        if main_process:
+            print()
         digest = export_model_weights(cfg, export_weights)
         print(f"Exported composed weights: {export_weights}")
         print(f"SHA-256: {digest}")
@@ -391,6 +390,11 @@ def main(
             )
         cfg["base"]["world_size"] = launcher_world_size
         cfg["base"]["distributed"] = True
+
+    # Resource messages belong to Startup, before runtime initialization.
+    cfg = resolve_downloads(cfg)
+    if main_process:
+        print()
 
     # For actual training/inference, we need the main functionality
     from spine.main import run
