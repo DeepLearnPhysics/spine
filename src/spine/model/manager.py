@@ -486,6 +486,10 @@ class ModelManager:
         dict
             Dictionary of model and loss outputs
         """
+        from spine.utils.torch.ppn_diagnostics import begin_batch
+
+        begin_batch(data, iteration, epoch, self.train)
+
         # Reset active stopwatches
         self.watch.reset_if_active()
 

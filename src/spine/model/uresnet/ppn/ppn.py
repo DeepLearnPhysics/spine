@@ -21,6 +21,7 @@ from spine.model.cnn.configuration import setup_cnn_configuration
 from spine.model.common.loss_balancing import LossTerm
 from spine.model.common.weighting import get_class_weights
 from spine.utils.ppn import ppn_raw_schema
+from spine.utils.torch import ppn_diagnostics
 from spine.utils.torch.runtime import cdist_fast
 
 PPNOutput: TypeAlias = dict[str, TensorBatch | list[TensorBatch]]
@@ -1018,6 +1019,7 @@ class PPNLoss(torch.nn.Module):
         offset: int,
         labels: torch.Tensor | None = None,
         label_particles: torch.Tensor | None = None,
+        diagnostic_batch_index: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Assign foreground sites to their closest valid PPN target.
 
@@ -1053,11 +1055,17 @@ class PPNLoss(torch.nn.Module):
             If pairwise distance computation does not return a matrix.
         """
         # Detach this process from the computation graph (mask not learnable)
-        with torch.no_grad():
+        with (
+            ppn_diagnostics.matching(coords, label_points, diagnostic_batch_index),
+            torch.no_grad(),
+        ):
             # Compute the distance from the PPN labels to all the image points
             distance_matrix = cdist_fast(
                 label_points,
                 coords,
+            )
+            ppn_diagnostics.emit(
+                "after_distance", coords.device, batch_index=diagnostic_batch_index
             )
             if distance_matrix is None:
                 raise RuntimeError("Failed to compute the PPN distance matrix.")
@@ -1268,6 +1276,7 @@ class PPNLoss(torch.nn.Module):
                 offset=offset,
                 labels=part_labels,
                 label_particles=point_particles,
+                diagnostic_batch_index=batch_index,
             )
 
             # Append
