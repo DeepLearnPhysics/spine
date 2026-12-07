@@ -78,3 +78,31 @@ Valid objective names are ``segmentation``, ``ppn_mask``, ``ppn_type``,
 inside ``uresnet_ppn_loss`` to balance these leaf objectives. A top-level
 ``loss_balancing`` block on ``full_chain`` instead balances complete provider
 stages by their configured stage names.
+
+Bounding PPN matching memory
+---------------------------
+
+For dense events, the PPN loss can bound the number of voxel-target pairs
+processed at once:
+
+.. code-block:: yaml
+
+   model:
+     modules:
+       ppn_loss:
+         max_matching_pairs: 256000000
+
+The default is ``null`` (disabled). A positive integer enables chunking only
+when an event's voxel count times its PPN target count exceeds the cap. Smaller
+events retain the full-matrix calculation. Set the value back to ``null`` to
+turn chunking off; zero and negative values are rejected.
+
+Matching uses the same distances, strict foreground threshold, particle-ID
+restrictions and first-target tie breaking. It does not drop events or change
+the minibatch. The cap bounds each pairwise block, not total GPU memory: model
+activations, matching masks and allocator overhead still require headroom.
+For float32 3D inputs, the main distance temporaries alone can occupy roughly
+28 bytes per pair (about 6.7 GiB at the example cap). Lower caps trade additional
+kernel launches for smaller buffers; measure full-iteration time and peak
+memory on the intended workload. No GPU performance claim is implied by this
+example setting.
