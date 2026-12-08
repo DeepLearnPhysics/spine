@@ -80,7 +80,7 @@ inside ``uresnet_ppn_loss`` to balance these leaf objectives. A top-level
 stages by their configured stage names.
 
 Bounding PPN matching memory
----------------------------
+----------------------------
 
 For dense events, the PPN loss can bound the number of voxel-target pairs
 processed at once:
