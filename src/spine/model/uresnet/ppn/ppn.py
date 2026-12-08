@@ -64,7 +64,6 @@ class _PPNLossConfig:
     endpoint_loss_weight: float
     return_mask_labels: bool
     restrict_to_clusters: bool
-    max_matching_pairs: int | None
 
 
 @dataclass(frozen=True)
@@ -814,7 +813,6 @@ class PPNLoss(torch.nn.Module):
         self.endpoint_loss_weight = config.endpoint_loss_weight
         self.return_mask_labels = config.return_mask_labels
         self.restrict_to_clusters = config.restrict_to_clusters
-        self.max_matching_pairs = config.max_matching_pairs
 
         # Instantiate the component loss functions.
         self.reg_loss_fn = torch.nn.MSELoss(reduction="mean")
@@ -838,7 +836,6 @@ class PPNLoss(torch.nn.Module):
         endpoint_loss_weight: float = 1.0,
         return_mask_labels: bool = False,
         restrict_to_clusters: bool = False,
-        max_matching_pairs: int | None = None,
     ) -> _PPNLossConfig:
         """Validate and normalize the loss function parameters.
 
@@ -871,10 +868,6 @@ class PPNLoss(torch.nn.Module):
             Include generated foreground targets in the result.
         restrict_to_clusters : bool, default False
             Associate sites only with target points from the same particle.
-        max_matching_pairs : int, optional
-            Maximum voxel-target pairs per matching block. A positive integer
-            enables bounded matching only above this threshold; None disables
-            chunking and preserves the original full-matrix calculation.
 
         Returns
         -------
@@ -886,13 +879,6 @@ class PPNLoss(torch.nn.Module):
         ValueError
             If ``mask_loss`` is unsupported.
         """
-        if max_matching_pairs is not None and (
-            isinstance(max_matching_pairs, bool)
-            or not isinstance(max_matching_pairs, int)
-            or max_matching_pairs <= 0
-        ):
-            raise ValueError("`max_matching_pairs` must be a positive integer or None.")
-
         if point_classes is None:
             normalized_point_classes = None
         elif isinstance(point_classes, int):
@@ -926,7 +912,6 @@ class PPNLoss(torch.nn.Module):
             endpoint_loss_weight=endpoint_loss_weight,
             return_mask_labels=return_mask_labels,
             restrict_to_clusters=restrict_to_clusters,
-            max_matching_pairs=max_matching_pairs,
         )
 
     @staticmethod
@@ -1033,7 +1018,6 @@ class PPNLoss(torch.nn.Module):
         offset: int,
         labels: torch.Tensor | None = None,
         label_particles: torch.Tensor | None = None,
-        max_matching_pairs: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Assign foreground sites to their closest valid PPN target.
 
@@ -1056,9 +1040,6 @@ class PPNLoss(torch.nn.Module):
             ``(N,)`` particle ID for each voxel.
         label_particles : torch.Tensor, optional
             ``(P,)`` particle ID associated with each label point.
-        max_matching_pairs : int, optional
-            Positive pair-count cap per distance block. None disables chunking.
-            Blocks retain target order so nearest-target ties are unchanged.
 
         Returns
         -------
@@ -1071,26 +1052,6 @@ class PPNLoss(torch.nn.Module):
         RuntimeError
             If pairwise distance computation does not return a matrix.
         """
-        if max_matching_pairs is not None and (
-            isinstance(max_matching_pairs, bool)
-            or not isinstance(max_matching_pairs, int)
-            or max_matching_pairs <= 0
-        ):
-            raise ValueError("`max_matching_pairs` must be a positive integer or None.")
-        if (
-            max_matching_pairs is not None
-            and len(coords) * len(label_points) > max_matching_pairs
-        ):
-            return PPNLoss._get_chunked_ppn_positives(
-                coords,
-                label_points,
-                resolution,
-                offset,
-                labels,
-                label_particles,
-                max_matching_pairs,
-            )
-
         # Detach this process from the computation graph (mask not learnable)
         with torch.no_grad():
             # Compute the distance from the PPN labels to all the image points
@@ -1131,65 +1092,6 @@ class PPNLoss(torch.nn.Module):
             )
 
             return positives, closest_indices
-
-    @staticmethod
-    @torch.no_grad()
-    def _get_chunked_ppn_positives(
-        coords: torch.Tensor,
-        label_points: torch.Tensor,
-        resolution: float,
-        offset: int,
-        labels: torch.Tensor | None,
-        label_particles: torch.Tensor | None,
-        max_matching_pairs: int,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Reduce bounded distance blocks without retaining full pair matrices."""
-        if labels is not None and label_particles is None:
-            raise ValueError(
-                "Point particle labels are required to restrict positives."
-            )
-        positives = torch.zeros(len(coords), dtype=torch.bool, device=coords.device)
-        closest = torch.full((len(coords),), -1, dtype=torch.long, device=coords.device)
-        target_step = min(len(label_points), max_matching_pairs)
-        voxel_step = max_matching_pairs // target_step
-        for start in range(0, len(coords), voxel_step):
-            stop = min(start + voxel_step, len(coords))
-            best_distance = torch.full(
-                (stop - start,),
-                torch.inf,
-                dtype=torch.promote_types(coords.dtype, label_points.dtype),
-                device=coords.device,
-            )
-            best_index = torch.full_like(closest[start:stop], -1)
-            for target_start in range(0, len(label_points), target_step):
-                target_stop = min(target_start + target_step, len(label_points))
-                distance = cdist_fast(
-                    label_points[target_start:target_stop], coords[start:stop]
-                )
-                if distance is None:
-                    raise RuntimeError("Failed to compute the PPN distance matrix.")
-                if labels is not None:
-                    particles = label_particles[target_start:target_stop, None]
-                    voxel_labels = labels[None, start:stop]
-                    invalid = (
-                        (particles < 0)
-                        | (voxel_labels < 0)
-                        | (particles != voxel_labels)
-                    )
-                    distance[invalid] = torch.inf
-                    del invalid
-                values, indices = distance.min(dim=0)
-                # Strict comparison preserves the first target in a distance tie.
-                better = values < best_distance
-                best_distance = torch.where(better, values, best_distance)
-                best_index = torch.where(
-                    better, indices + target_start + offset, best_index
-                )
-                del distance
-            positive = best_distance < resolution
-            positives[start:stop] = positive
-            closest[start:stop] = torch.where(positive, best_index, -1)
-        return positives, closest
 
     def forward(
         self,
@@ -1366,7 +1268,6 @@ class PPNLoss(torch.nn.Module):
                 offset=offset,
                 labels=part_labels,
                 label_particles=point_particles,
-                max_matching_pairs=self.max_matching_pairs,
             )
 
             # Append
