@@ -50,6 +50,27 @@ class PIMMParticleParser(PIMMParserBase):
 
         starts, ends = self.endpoints(trees)
 
+        # Build adjacency once, preserving ascending child IDs and excluding
+        # self-parent roots. Scanning the parent array per row is quadratic.
+        children = [[] for _ in table["parent"]]
+        for child, parent in enumerate(table["parent"]):
+            if 0 <= parent < len(children) and child != parent:
+                children[parent].append(child)
+
+        # Apply common geometry operations to whole columns, before creating
+        # objects. Populate final fields in the constructor rather than setting
+        # defaults and then normalizing the same arrays again through setters.
+        positions = {
+            target: (
+                (source[:, :3] / 10.0 - event["meta"].lower) / event["meta"].size
+            ).astype(self.ftype)
+            for source, target in (
+                (table["start_pos"], "position"),
+                (table["end_pos"], "end_position"),
+                (starts, "first_step"),
+                (ends, "last_step"),
+            )
+        }
         # Preserve the full table so PPN and cluster references remain valid.
         for row in range(len(table["parent"])):
             particle = Particle(
@@ -59,7 +80,6 @@ class PIMMParticleParser(PIMMParserBase):
                 interaction_id=int(event["labels"]["interaction"][row]),
                 track_id=int(table["track_id"][row]),
                 pdg_code=int(table["pdg"][row]),
-                parent_pdg_code=int(table["parent_pdg"][row]),
                 shape=int(event["labels"]["shape"][row]),
                 energy_init=float(table["start_mom"][row, 3]),
                 momentum=table["start_mom"][row, :3].copy(),
@@ -67,78 +87,57 @@ class PIMMParticleParser(PIMMParserBase):
                 group_primary=int(event["labels"]["group_primary"][row]),
                 interaction_primary=int(event["labels"]["interaction_primary"][row]),
                 ancestor_position=event["labels"]["vertex"][row].astype(self.ftype),
-                children_id=np.flatnonzero(
-                    (table["parent"] == row) & (np.arange(len(table["parent"])) != row)
-                ).astype(np.int32),
+                children_id=np.asarray(children[row], dtype=np.int32),
                 end_momentum=table["end_mom"][row, :3].copy(),
                 units="px",
+                t=float(table["start_pos"][row, 3]),
+                end_t=float(table["end_pos"][row, 3]),
+                first_step_t=float(starts[row, 3]),
+                last_step_t=float(ends[row, 3]),
+                num_voxels=int(event_counts[row]),
+                **{name: value[row].copy() for name, value in positions.items()},
+                **self._ancestry_fields(row, table, event["meta"]),
             )
 
-            # Positions use voxel units; kinematic times remain in nanoseconds.
-            for positions, target in (
-                (table["start_pos"], "position"),
-                (table["end_pos"], "end_position"),
-                (starts, "first_step"),
-                (ends, "last_step"),
-            ):
-                setattr(
-                    particle,
-                    target,
-                    (
-                        (positions[row, :3] / 10.0 - event["meta"].lower)
-                        / event["meta"].size
-                    ).astype(self.ftype),
-                )
-            particle.t, particle.end_t = float(table["start_pos"][row, 3]), float(
-                table["end_pos"][row, 3]
-            )
-            particle.first_step_t, particle.last_step_t = float(starts[row, 3]), float(
-                ends[row, 3]
-            )
-            self._fill_ancestry(particle, row, table, event["meta"])
-            particle.num_voxels = int(event_counts[row])
             particles.append(particle)
         return ObjectListData(particles, Particle())
 
-    def _fill_ancestry(
-        self, particle: Particle, row: int, table: dict[str, np.ndarray], meta: Meta
-    ) -> None:
-        """Populate available genealogy without dereferencing missing links.
+    def _ancestry_fields(
+        self, row: int, table: dict[str, np.ndarray], meta: Meta
+    ) -> dict[str, Any]:
+        """Return available genealogy without dereferencing missing links.
 
         Parameters
         ----------
-        particle : Particle
-            Output truth particle, modified in place.
         row : int
             Event-local table row.
         table : dict[str, np.ndarray]
             Particle columns with normalized relationships.
         meta : Meta
             Shared detector transform in centimetres.
+
+        Returns
+        -------
+        dict
+            Constructor fields for available parent and ancestor information.
         """
+        fields = {"parent_pdg_code": int(table["parent_pdg"][row])}
         # Missing links must never index the last particle through -1.
         for relation in ("parent", "ancestor"):
             relative = int(table[relation][row])
             if relative >= 0:
-                setattr(
-                    particle,
-                    relation + "_track_id",
-                    int(table["track_id"][relative]),
-                )
-                setattr(particle, relation + "_pdg_code", int(table["pdg"][relative]))
-                setattr(
-                    particle,
-                    relation + "_t",
-                    float(table["start_pos"][relative, 3]),
-                )
+                fields[relation + "_track_id"] = int(table["track_id"][relative])
+                fields[relation + "_pdg_code"] = int(table["pdg"][relative])
+                fields[relation + "_t"] = float(table["start_pos"][relative, 3])
         parent = int(table["parent"][row])
         if parent >= 0:
-            particle.parent_position = (
+            fields["parent_position"] = (
                 (table["start_pos"][parent, :3] / 10.0 - meta.lower) / meta.size
             ).astype(self.ftype)
         if "parent_track_id" in table:
-            particle.parent_track_id = int(table["parent_track_id"][row])
-            particle.parent_pdg_code = int(table["geant4_parent_pdg"][row])
+            fields["parent_track_id"] = int(table["parent_track_id"][row])
+            fields["parent_pdg_code"] = int(table["geant4_parent_pdg"][row])
+        return fields
 
 
 class PIMMParticlePointsParser(PIMMParserBase):

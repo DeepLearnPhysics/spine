@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import prod
 from typing import Any
 
 import numpy as np
@@ -151,22 +152,47 @@ class PIMMParserBase(ParserBase):
         size = np.asarray(self.size)
         cells = np.floor((points - self.origin) / size).astype(np.int64)
         lower_cell = cells.min(axis=0) if len(points) else np.zeros(3, dtype=np.int64)
-        coords, inverse = np.unique(cells - lower_cell, axis=0, return_inverse=True)
+        relative = cells - lower_cell
+        # A mixed-radix ID preserves lexicographic (x, y, z) ordering without
+        # NumPy's expensive structured-record sort for unique(..., axis=0).
+        # Use Python integers for the extent check, before any int64 multiply.
+        extents = (
+            tuple(
+                int(hi) - int(lo) + 1 for hi, lo in zip(cells.max(axis=0), lower_cell)
+            )
+            if len(points)
+            else ()
+        )
+        if extents and prod(extents) <= np.iinfo(np.int64).max:
+            _, ny, nz = extents
+            ids = (relative[:, 0] * ny + relative[:, 1]) * nz + relative[:, 2]
+            unique, inverse = np.unique(ids, return_inverse=True)
+            xy, z = np.divmod(unique, nz)
+            x, y = np.divmod(xy, ny)
+            coords = np.column_stack((x, y, z))
+        else:
+            # Empty images and unusually wide sparse grids retain the general
+            # path rather than risking collisions through integer overflow.
+            coords, inverse = np.unique(relative, axis=0, return_inverse=True)
         inverse = inverse.reshape(-1)
         ranks = np.full(len(points), 5)
         for rank, shape in enumerate((1, 0, 3, 2, 4)):
             ranks[semantic == shape] = rank
-        order = np.lexsort((np.arange(len(points)), ranks, inverse))
+        # Minimize (semantic precedence, source row) within each voxel without
+        # sorting all contributions a second time. Source rows break ties in
+        # precisely the same order as the former lexicographic sort.
+        winner = np.full(len(coords), np.iinfo(np.int64).max, dtype=np.int64)
+        if len(points):
+            ranks *= len(points)
+            ranks += np.arange(len(points))
+            np.minimum.at(winner, inverse, ranks)
+            winner %= len(points)
         lower = (np.asarray(self.origin) + lower_cell * size) / 10.0
         count = coords.max(axis=0) + 1 if len(points) else np.ones(3, dtype=np.int64)
         return {
             "coords": coords,
             "energy": np.bincount(inverse, weights=values),
-            "winner": (
-                order[np.r_[True, np.diff(inverse[order]) != 0]]
-                if len(points)
-                else order
-            ),
+            "winner": winner,
             "meta": Meta(
                 lower=lower,
                 upper=lower + count * size / 10.0,

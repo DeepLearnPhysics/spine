@@ -122,6 +122,15 @@ All spatial parsers share ``voxel_size_mm`` (default 3) and ``origin_mm``
 coordinates; the shared ``Meta`` retains its absolute position in cm.
 Conflicting parser grids are rejected.
 
+Voxel grouping uses collision-free integer cell IDs while preserving the
+lexicographic coordinate order. Grids whose extent product cannot fit in a
+signed 64-bit ID fall back to coordinate-triplet grouping. A grouped minimum
+selects label owners by semantic precedence and source row without a second
+sort. Shared voxelization and label preparation run once per event and grid,
+then all parsers reuse them.
+Particle child lists are built in one pass rather than scanning all parents
+for each particle. These optimizations preserve charge sums and label ownership.
+
 * The tensor sums signed source amplitudes, not MeV. In f3 pixel files the
   amplitudes are mean induced current in electrons/us per 0.5 us tick. SPINE
   does not multiply by tick duration or calibrate them into deposited energy.

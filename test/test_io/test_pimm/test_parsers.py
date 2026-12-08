@@ -290,3 +290,47 @@ def test_unlabelled_voxels_excluded_for_training(raw):
     raw["pimm"]["image"]["segment_motif"][:] = -1
     raw.pop("_pimm_prepared")
     assert len(PIMMTensorParser("float32", include_unlabeled=False)(raw).features) == 0
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_voxel_ids_preserve_triplet_grouping(wide):
+    """Integer grouping and overflow fallback preserve charge and tie ownership."""
+    rng = np.random.default_rng(123)
+    points = rng.integers(-20, 20, size=(1000, 3)).astype(float)
+    points[500:] = points[:500]
+    if wide:
+        # Individually representable coordinates, but an extent product > int64.
+        points[:2] = [[-1e9, -1e9, -1e9], [1e9, 1e9, 1e9]]
+    values = rng.normal(size=len(points))
+    shapes = rng.integers(-1, 5, size=len(points))
+    parser = PIMMTensorParser(
+        "float32", voxel_size_mm=(1, 2, 3), origin_mm=(-0.5, 0.25, 1.5)
+    )
+    result = parser._voxelize(points, values, shapes)
+    cells = np.floor((points - parser.origin) / parser.size).astype(np.int64)
+    coords, inverse = np.unique(cells - cells.min(axis=0), axis=0, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    ranks = np.full(len(points), 5)
+    for rank, shape in enumerate((1, 0, 3, 2, 4)):
+        ranks[shapes == shape] = rank
+    order = np.lexsort((np.arange(len(points)), ranks, inverse))
+    winner = order[np.r_[True, np.diff(inverse[order]) != 0]]
+    np.testing.assert_array_equal(result["coords"], coords)
+    np.testing.assert_array_equal(
+        result["energy"], np.bincount(inverse, weights=values)
+    )
+    np.testing.assert_array_equal(result["winner"], winner)
+
+
+def test_particle_children_and_missing_parent_fields(raw):
+    """Children stay ordered, roots exclude themselves, missing parents stay missing."""
+    table = raw["pimm"]["particle"]
+    table["parent"] = np.array([2, -1, 2])
+    table["ancestor"] = np.array([2, -1, 2])
+    del table["parent_track_id"]
+    result = PIMMParticleParser("float32", voxel_size_mm=1)(raw)
+    np.testing.assert_array_equal(result[2].children_id, [0])
+    assert len(result[0].children_id) == len(result[1].children_id) == 0
+    assert result[0].parent_track_id == table["track_id"][2]
+    assert result[1].parent_pdg_code == table["parent_pdg"][1]
+    assert result[1].parent_track_id == -1
