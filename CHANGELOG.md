@@ -2,7 +2,16 @@
 
 ## [Unreleased]
 
+## [1.5.8] - 2026-12-08
+
 ### Fixed
+- Add optional PPN matching pair-count caps to avoid materializing enormous
+  distance matrices for dense events. Chunking preserves matching results and
+  is disabled by default; set `ppn_loss.max_matching_pairs` to a positive integer
+  to enable it only above that threshold.
+- Resolve downloadable configuration resources after applying CLI overrides,
+  avoiding downloads of values that have been replaced.
+
 - Route utility-script progress bars and filter scan progress to stdout and load a valid producer when
   updating LArCV run IDs, rather than treating the event index as a producer ID.
 - Reject failed LArCV reads/writes, empty source lists and unreadable first events;
