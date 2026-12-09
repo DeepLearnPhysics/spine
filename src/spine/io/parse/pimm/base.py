@@ -5,7 +5,9 @@ from __future__ import annotations
 from math import prod
 from typing import Any
 
+import numba as nb
 import numpy as np
+from numba.typed import Dict
 
 from spine.constants import PDG_TO_PID
 from spine.data import Meta
@@ -27,6 +29,44 @@ def _shape(code: int | np.ndarray) -> np.ndarray:
         SPINE class indexes with the same shape as the input.
     """
     return np.array([-1, 0, 1, 3, 2, 4, -1])[np.clip(code, 0, 6)]
+
+
+@nb.njit(cache=True)
+def _unique_voxel_ids(ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Group duplicate-heavy voxel IDs, sorting only the distinct cells.
+
+    Parameters
+    ----------
+    ids : np.ndarray
+        One-dimensional int64 voxel IDs.
+
+    Returns
+    -------
+    np.ndarray
+        Unique IDs in ascending order.
+    np.ndarray
+        Index into the unique array for each original contribution.
+    """
+    lookup = Dict.empty(key_type=nb.int64, value_type=nb.int64)
+    unique = np.empty(len(ids), dtype=np.int64)
+    inverse = np.empty(len(ids), dtype=np.int64)
+    count = 0
+    for i in range(len(ids)):
+        key = ids[i]
+        slot = lookup.get(key, -1)
+        if slot == -1:
+            slot = count
+            lookup[key] = slot
+            unique[slot] = key
+            count += 1
+        inverse[i] = slot
+    order = np.argsort(unique[:count])
+    remap = np.empty(count, dtype=np.int64)
+    for i in range(count):
+        remap[order[i]] = i
+    for i in range(len(ids)):
+        inverse[i] = remap[inverse[i]]
+    return unique[:count][order], inverse
 
 
 class PIMMParserBase(ParserBase):
@@ -166,7 +206,12 @@ class PIMMParserBase(ParserBase):
         if extents and prod(extents) <= np.iinfo(np.int64).max:
             _, ny, nz = extents
             ids = (relative[:, 0] * ny + relative[:, 1]) * nz + relative[:, 2]
-            unique, inverse = np.unique(ids, return_inverse=True)
+            # Avoid JIT startup for tiny events; full detector images have many
+            # contributions per cell, so hashing avoids sorting millions of IDs.
+            if len(ids) >= 4096:
+                unique, inverse = _unique_voxel_ids(ids)
+            else:
+                unique, inverse = np.unique(ids, return_inverse=True)
             xy, z = np.divmod(unique, nz)
             x, y = np.divmod(xy, ny)
             coords = np.column_stack((x, y, z))

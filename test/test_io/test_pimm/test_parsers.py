@@ -293,11 +293,12 @@ def test_unlabelled_voxels_excluded_for_training(raw):
 
 
 @pytest.mark.parametrize("wide", [False, True])
-def test_voxel_ids_preserve_triplet_grouping(wide):
+@pytest.mark.parametrize("size", [1000, 6000])
+def test_voxel_ids_preserve_triplet_grouping(wide, size):
     """Integer grouping and overflow fallback preserve charge and tie ownership."""
     rng = np.random.default_rng(123)
-    points = rng.integers(-20, 20, size=(1000, 3)).astype(float)
-    points[500:] = points[:500]
+    points = rng.integers(-20, 20, size=(size, 3)).astype(float)
+    points[size // 2 :] = points[: size // 2]
     if wide:
         # Individually representable coordinates, but an extent product > int64.
         points[:2] = [[-1e9, -1e9, -1e9], [1e9, 1e9, 1e9]]
@@ -334,3 +335,18 @@ def test_particle_children_and_missing_parent_fields(raw):
     assert result[0].parent_track_id == table["track_id"][2]
     assert result[1].parent_pdg_code == table["parent_pdg"][1]
     assert result[1].parent_track_id == -1
+
+
+@pytest.mark.parametrize("size", [0, 1, 4096, 20000])
+def test_hash_voxel_ids_match_numpy(size):
+    """Hash grouping preserves sorted IDs and source mapping, including collisions."""
+    from spine.io.parse.pimm.base import _unique_voxel_ids
+
+    rng = np.random.default_rng(42)
+    ids = rng.integers(0, max(1, size // 8), size=size, dtype=np.int64)
+    if size:
+        ids[-1] = np.iinfo(np.int64).max
+    expected, inverse = np.unique(ids, return_inverse=True)
+    actual, mapped = _unique_voxel_ids(ids)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(mapped, inverse.reshape(-1))

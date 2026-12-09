@@ -123,7 +123,9 @@ coordinates; the shared ``Meta`` retains its absolute position in cm.
 Conflicting parser grids are rejected.
 
 Voxel grouping uses collision-free integer cell IDs while preserving the
-lexicographic coordinate order. Grids whose extent product cannot fit in a
+lexicographic coordinate order. For large contribution lists, a cached Numba
+kernel hashes the IDs and sorts only the distinct cells; small events use
+NumPy directly to avoid JIT startup. Grids whose extent product cannot fit in a
 signed 64-bit ID fall back to coordinate-triplet grouping. A grouped minimum
 selects label owners by semantic precedence and source row without a second
 sort. Shared voxelization and label preparation run once per event and grid,
