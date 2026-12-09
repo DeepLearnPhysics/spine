@@ -226,7 +226,7 @@ def test_hdf5_dataset_skip_keys(hdf5_data):
 
 def test_hdf5_dataset_rejects_keys_and_skip_keys(hdf5_data):
     """The HDF5 dataset should reject conflicting key selection options."""
-    with pytest.raises(ValueError, match="Provide either `keys` or `skip_keys`"):
+    with pytest.raises(ValueError, match="must not also appear"):
         HDF5Dataset(
             file_keys=hdf5_data,
             build_classes=False,
@@ -2019,3 +2019,51 @@ def test_dataset_package_exports_classes():
     """The dataset package should export the public dataset classes."""
     assert dataset_module.LArCVDataset is LArCVDataset
     assert dataset_module.HDF5Dataset is HDF5Dataset
+
+
+@pytest.mark.parametrize("many", [False, True])
+def test_hdf5_projection_with_provenance_exclusion(tmp_path, monkeypatch, many):
+    """Project at the reader, then omit original entry IDs before cache joins."""
+    from spine.io.write import HDF5Writer
+
+    path = str(tmp_path / "projected.h5")
+    with HDF5Writer(path, format_version=2) as writer:
+        writer(
+            {
+                "index": [0],
+                "file_index": [0],
+                "file_entry_index": [8],
+                "value": [np.ones((2, 1))],
+                "unused": [np.zeros((3, 1))],
+            },
+            cfg={},
+        )
+    dataset = HDF5Dataset(
+        file_keys=path,
+        keys=["value"],
+        skip_keys=["source_file_index", "source_file_entry_index"],
+    )
+    loaded = []
+
+    def spy(method):
+        original = getattr(dataset.reader, method)
+
+        def checked(*args, **kwargs):
+            key = args[-1]
+            loaded.append(key)
+            assert key != "unused"
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(dataset.reader, method, checked)
+
+    spy("load_product")
+    spy("load_product_many")
+    try:
+        entry = dataset.__getitems__([0])[0] if many else dataset[0]
+        assert "value" in loaded and "unused" not in entry
+        assert entry["file_entry_index"] == 0
+        assert "source_file_entry_index" not in entry
+        assert "source_file_entry_index" not in dataset.data_keys
+        assert "unused" not in dataset.data_keys
+    finally:
+        dataset.reader.close()

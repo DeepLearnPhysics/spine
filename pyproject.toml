@@ -50,6 +50,13 @@ Documentation = "https://spine.readthedocs.io/"
 "Bug Tracker" = "https://github.com/DeepLearnPhysics/spine/issues"
 
 [project.optional-dependencies]
+# Detector-hit readers and compression filters used by PIMM productions.
+# Provisional doraemon production commit; require a release before adoption.
+pimm = [
+    "pimm-data @ git+https://github.com/OmarAlterkait/pimm-data.git@73b7703923806be86efc7fbcb8aecf1f5800f045",
+    "hdf5plugin>=4",
+]
+
 # Visualization dependencies
 viz = [
     "matplotlib>=3.3.0",

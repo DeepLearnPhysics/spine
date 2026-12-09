@@ -30,6 +30,7 @@ class HDF5Dataset(BaseDataset):
 
     name: ClassVar[str] = "hdf5"
     supports_stages: ClassVar[bool] = False
+    parser_dict: ClassVar[dict[str, Any]] = PARSER_DICT
     parsers: dict[str, Any]
     reader: ReaderBase
 
@@ -62,7 +63,8 @@ class HDF5Dataset(BaseDataset):
         keys : sequence[str], optional
             Explicit list of raw HDF5 products to keep
         skip_keys : sequence[str], optional
-            Explicit list of raw HDF5 products to drop
+            Raw fields to drop after reading, including administrative provenance.
+            May accompany ``keys`` when the two lists do not overlap.
         overlay_methods : mapping, optional
             Explicit overlay-method overrides for raw-product mode
         augment : mapping, optional
@@ -75,8 +77,12 @@ class HDF5Dataset(BaseDataset):
 
         # Validate the configuration and prepare reader arguments before
         # instantiating the backend.
-        if keys is not None and skip_keys is not None:
-            raise ValueError("Provide either `keys` or `skip_keys`, not both.")
+        if (
+            keys is not None
+            and skip_keys is not None
+            and set(keys).intersection(skip_keys)
+        ):
+            raise ValueError("Selected `keys` must not also appear in `skip_keys`.")
         stage_aware = self.supports_stages
         if not stage_aware and stage is not None:
             raise ValueError("`stage` can only be provided to a cache dataset.")
@@ -102,7 +108,7 @@ class HDF5Dataset(BaseDataset):
                 parser_cfg = dict(parser_cfg)
                 parser_stage = parser_cfg.pop("stage", stage)
                 parser = instantiate(
-                    PARSER_DICT, parser_cfg, alt_name="parser", dtype=dtype
+                    self.parser_dict, parser_cfg, alt_name="parser", dtype=dtype
                 )
                 self.parsers[data_product] = parser
                 for key in parser.tree_keys:
@@ -274,12 +280,14 @@ class HDF5Dataset(BaseDataset):
             Ordered tuple of metadata and parser-product keys.
         """
         if self.parsers:
-            return (*self._index_keys, *self._source_keys, *self.parsers.keys())
+            keys = (*self._index_keys, *self._source_keys, *self.parsers.keys())
+            return tuple(key for key in keys if key not in self.skip_keys)
 
         # Prefer configured projection order; otherwise discover it from a sample
         if self.keys is not None:
             selected = tuple(self.keys)
-            return (*self._index_keys, *self._source_keys, *selected)
+            keys = (*self._index_keys, *self._source_keys, *selected)
+            return tuple(key for key in keys if key not in self.skip_keys)
         sample = self[0] if len(self) else {}
 
         return tuple(sample)
