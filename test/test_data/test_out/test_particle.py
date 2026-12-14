@@ -235,6 +235,9 @@ class TestRecoParticle:
             is_primary=True,
             fragment_ids=np.array([12], dtype=np.int64),
             primary_scores=np.array([0.05, 0.95], dtype=np.float32),
+            primary_logits=np.array([0, 3], dtype=np.float32),
+            pid_scores=np.array([0.1, 0.1, 0.5, 0.1, 0.1, 0.1], dtype=np.float32),
+            pid_logits=np.array([0, 0, 1.6, 0, 0, 0], dtype=np.float32),
         )
 
         obj1.merge(obj2)
@@ -267,11 +270,11 @@ class TestRecoParticle:
             obj1.end_dir, np.array([0.0, 1.0, 0.0], dtype=np.float32)
         )
         np.testing.assert_array_equal(obj1.fragment_ids, [10, 11, 12])
-        # primary_scores updated to obj2's since np.max(obj2.primary_scores)
-        # > np.max(obj1.primary_scores)
-        np.testing.assert_allclose(
-            obj1.primary_scores, np.array([0.05, 0.95], dtype=np.float32)
-        )
+        for attr in ("primary_scores", "primary_logits", "pid_scores", "pid_logits"):
+            merged = getattr(obj1, attr)
+            source = getattr(obj2, attr)
+            np.testing.assert_array_equal(merged, source)
+            assert not np.shares_memory(merged, source)
 
         # Test a successful merge of a track into a shower (shower should
         # take on track's PID and primary score if higher)

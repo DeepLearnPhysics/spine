@@ -225,6 +225,15 @@ class RecoParticle(ParticleBase, RecoBase):
         (P) Array of softmax scores associated with each particle class
     primary_scores : np.ndarray
         (2) Array of softmax scores associated with secondary and primary
+    pid_logits : np.ndarray
+        (P) Raw PID logits in pid_scores class order. Classes outside the
+        model output have value -inf. Missing predictions have value NaN.
+    primary_logits : np.ndarray
+        (2) Raw secondary and primary logits. Missing predictions have value NaN.
+    orient_logits : np.ndarray
+        (2) Raw track logits for swapping or keeping the original endpoint
+        order, respectively. Missing predictions have value NaN. After a
+        merge these describe the original receiving track.
     ppn_ids : np.ndarray
         (M) List of indexes of PPN points associated with this particle
     ppn_points : np.ndarray
@@ -276,6 +285,19 @@ class RecoParticle(ParticleBase, RecoBase):
         metadata=FieldMetadata(length=len(PID_LABELS) - 1, dtype=np.float32),
     )
     primary_scores: np.ndarray = field(
+        default_factory=lambda: np.full(2, np.nan, dtype=np.float32),
+        metadata=FieldMetadata(length=2, dtype=np.float32),
+    )
+
+    pid_logits: np.ndarray = field(
+        default_factory=lambda: np.full(len(PID_LABELS) - 1, np.nan, dtype=np.float32),
+        metadata=FieldMetadata(length=len(PID_LABELS) - 1, dtype=np.float32),
+    )
+    primary_logits: np.ndarray = field(
+        default_factory=lambda: np.full(2, np.nan, dtype=np.float32),
+        metadata=FieldMetadata(length=2, dtype=np.float32),
+    )
+    orient_logits: np.ndarray = field(
         default_factory=lambda: np.full(2, np.nan, dtype=np.float32),
         metadata=FieldMetadata(length=2, dtype=np.float32),
     )
@@ -375,10 +397,12 @@ class RecoParticle(ParticleBase, RecoBase):
 
         # Match primary/PID to the most primary particle
         if other.primary_scores[-1] > self.primary_scores[-1]:
-            self.primary_scores = other.primary_scores
+            self.primary_scores = other.primary_scores.copy()
+            self.primary_logits = other.primary_logits.copy()
             self.is_primary = other.is_primary
             if self.shape == TRACK_SHP:
-                self.pid_scores = other.pid_scores
+                self.pid_scores = other.pid_scores.copy()
+                self.pid_logits = other.pid_logits.copy()
                 self.pid = other.pid
 
         # If the calorimetric KEs have been computed, can safely sum

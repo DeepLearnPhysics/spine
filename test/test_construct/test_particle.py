@@ -28,7 +28,7 @@ def test_build_reco_particles_without_orientation_logits(points, depositions):
         particle_start_points=np.array([[0, 0, 0], [2, 0, 0]], dtype=np.float32),
         particle_end_points=np.array([[1, 0, 0], [3, 0, 0]], dtype=np.float32),
         particle_group_pred=np.array([20, 21], dtype=np.int32),
-        particle_node_type_pred=np.eye(2, 6, dtype=np.float32),
+        particle_node_type_pred=np.eye(2, 5, dtype=np.float32),
         particle_node_primary_pred=np.array([[3.0, 0.0], [0.0, 3.0]], dtype=np.float32),
         depositions_q=depositions + 10,
         reco_fragments=fragments,
@@ -39,8 +39,12 @@ def test_build_reco_particles_without_orientation_logits(points, depositions):
     assert [part.id for part in particles] == [0, 1]
     assert particles[0].pid == 0
     assert particles[1].pid == 1
+    np.testing.assert_array_equal(particles[1].pid_logits[:5], [0, 1, 0, 0, 0])
+    assert np.all(np.isneginf(particles[1].pid_logits[5:]))
+    np.testing.assert_array_equal(particles[1].primary_logits, [0, 3])
     assert particles[0].is_primary is False
     assert particles[1].is_primary is True
+    assert np.isnan(particles[1].orient_logits).all()
     assert particles[0].fragment_ids.tolist() == [0]
     assert particles[1].fragment_ids.tolist() == [1]
     assert fragments[0].particle_id == 0
@@ -68,6 +72,7 @@ def test_build_reco_track_orientation_can_flip_endpoints(points, depositions):
     )
 
     np.testing.assert_array_equal(particles[0].start_point, [3, 0, 0])
+    np.testing.assert_array_equal(particles[0].orient_logits, [3, 0])
     np.testing.assert_array_equal(particles[0].end_point, [0, 0, 0])
 
 

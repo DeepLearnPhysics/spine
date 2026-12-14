@@ -99,6 +99,8 @@ class RecoFragment(FragmentBase, RecoBase):
     ----------
     primary_scores : np.ndarray
         (2) Array of softmax scores associated with secondary and primary
+    primary_logits : np.ndarray
+        (2) Raw secondary and primary logits. Missing predictions have value NaN.
     start_dir : np.ndarray
         (3) Fragment direction w.r.t. the start point
     end_dir : np.ndarray
@@ -117,6 +119,10 @@ class RecoFragment(FragmentBase, RecoBase):
     )
 
     primary_scores: np.ndarray = field(
+        default_factory=lambda: np.full(2, np.nan, dtype=np.float32),
+        metadata=FieldMetadata(length=2, dtype=np.float32),
+    )
+    primary_logits: np.ndarray = field(
         default_factory=lambda: np.full(2, np.nan, dtype=np.float32),
         metadata=FieldMetadata(length=2, dtype=np.float32),
     )

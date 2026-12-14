@@ -116,11 +116,11 @@ class FragmentBuilder(BuilderBase):
         charge = depositions if depositions_q is None else depositions_q
 
         # Convert the logits to softmax scores and the scores to a prediction
-        primary_info: tuple[np.ndarray, np.ndarray] | None = None
+        primary_info: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         if fragment_node_pred is not None:
             primary_scores = softmax(fragment_node_pred, axis=1)
             primary_pred = np.argmax(primary_scores, axis=1)
-            primary_info = (primary_scores, primary_pred)
+            primary_info = (fragment_node_pred, primary_scores, primary_pred)
 
         # Loop over the fragment instances
         reco_fragments = []
@@ -147,7 +147,8 @@ class FragmentBuilder(BuilderBase):
             if fragment_group_pred is not None:
                 fragment.particle_id = fragment_group_pred[i]
             if primary_info is not None:
-                primary_scores, primary_pred = primary_info
+                primary_logits, primary_scores, primary_pred = primary_info
+                fragment.primary_logits = primary_logits[i].astype(np.float32)
                 fragment.primary_scores = primary_scores[i]
                 fragment.is_primary = bool(primary_pred[i])
 
