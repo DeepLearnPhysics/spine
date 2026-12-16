@@ -167,12 +167,16 @@ class ParticleBuilder(BuilderBase):
                 depositions_q=charge[index],
                 pid=pid_pred[i],
                 primary_scores=primary_scores[i],
+                primary_logits=particle_node_primary_pred[i].astype(np.float32),
                 is_primary=bool(primary_pred[i]),
             )
 
-            # Set the PID scores without modifying the default size
+            # Pad absent PID classes with zero probability.
             particle.pid_scores[: len(pid_scores[i])] = pid_scores[i]
             particle.pid_scores[len(pid_scores[i]) :] = 0.0
+
+            particle.pid_logits[: len(pid_scores[i])] = particle_node_type_pred[i]
+            particle.pid_logits[len(pid_scores[i]) :] = -np.inf
 
             # Set the end points
             particle.start_point = particle_start_points[i]
@@ -180,6 +184,8 @@ class ParticleBuilder(BuilderBase):
                 particle.end_point = particle_end_points[i]
 
                 # If the orientation prediction is provided, use it
+                if particle_node_orient_pred is not None:
+                    particle.orient_logits[:] = particle_node_orient_pred[i]
                 if orient_pred is not None and not orient_pred[i]:
                     particle.start_point, particle.end_point = (
                         particle.end_point,

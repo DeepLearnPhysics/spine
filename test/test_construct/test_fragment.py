@@ -36,6 +36,8 @@ def test_build_reco_fragments_with_optional_predictions(points, depositions):
     assert fragments[1].particle_id == 11
     assert fragments[0].is_primary is False
     assert fragments[1].is_primary is True
+    np.testing.assert_array_equal(fragments[0].primary_logits, [3, 0])
+    np.testing.assert_array_equal(fragments[1].primary_logits, [0, 3])
     np.testing.assert_array_equal(fragments[0].sources, [[0, 0], [0, 1]])
     np.testing.assert_array_equal(fragments[1].orig_index, [12, 13])
     np.testing.assert_array_equal(fragments[0].depositions_q, [11, 12])
