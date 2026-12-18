@@ -251,8 +251,12 @@ class Driver:
         # Normalize the seed configuration
         self.normalize_seed_config(base, io)
 
-        # Rebuild global configuration dictionary
-        self.cfg = {"base": base, "io": io}
+        # A pending transaction belongs only to the current launch. Never
+        # persist its identifier as part of a reusable input configuration.
+        self.cfg = {
+            "base": base,
+            "io": {k: v for k, v in io.items() if k != "_cache_plan"},
+        }
         if geo is not None:
             self.cfg["geo"] = geo
         if model is not None:

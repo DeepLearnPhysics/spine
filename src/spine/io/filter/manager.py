@@ -807,55 +807,7 @@ def eligible_entries_from_manifest(
     """
     if len(sources) != len(file_counts):
         raise ValueError("Source and file-count collections must have equal length.")
-    records = _source_records(path, sources, backend)
-    eligible: list[int] = []
-    offset = 0
-    for record, count in zip(records, file_counts):
-        if record.get("num_entries") != int(count):
-            raise ValueError(
-                f"Entry-filter count mismatch for `{record['path']}`: manifest "
-                f"has {record.get('num_entries')}, reader has {count}."
-            )
-
-        rejected_set = _validated_rejected_entries(record)
-        eligible.extend(
-            offset + local_entry
-            for local_entry in range(count)
-            if local_entry not in rejected_set
-        )
-        offset += count
-
-    return eligible
-
-
-def accepted_source_counts(path: str | Path, sources: Sequence[str]) -> list[int]:
-    """Count eligible entries per file before partitioning a filtered job.
-
-    Parameters
-    ----------
-    path : str or Path
-        Entry-filter manifest.
-    sources : sequence of str
-        Resolved input paths in reader order.
-
-    Returns
-    -------
-    list of int
-        Number of retained entries for each source, including zeros.
-    """
-    return [
-        record["num_entries"] - len(_validated_rejected_entries(record))
-        for record in _source_records(path, sources)
-    ]
-
-
-def _source_records(
-    path: str | Path, sources: Sequence[str], backend: str | None = None
-) -> list[Mapping[str, Any]]:
-    """Match current source fingerprints to manifest records in reader order."""
     manifest = load_entry_filter(path)
-    if backend is None:
-        backend = manifest["input"]["name"]
     if manifest.get("input", {}).get("name") != backend:
         raise ValueError(
             f"Entry-filter backend `{manifest.get('input', {}).get('name')}` does "
@@ -880,8 +832,9 @@ def _source_records(
             raise ValueError(f"Duplicate manifest source identity: {source_path}")
         records[source_path] = record
 
-    selected = []
-    for source in sources:
+    eligible: list[int] = []
+    offset = 0
+    for source, count in zip(sources, file_counts):
         fingerprint = inspector.fingerprint(source)
         record = records.get(fingerprint.path)
         if record is None:
@@ -895,6 +848,30 @@ def _source_records(
                     f"Entry-filter fingerprint mismatch for `{fingerprint.path}` "
                     f"field `{key}`."
                 )
-        selected.append(record)
+        if record.get("num_entries") != int(count):
+            raise ValueError(
+                f"Entry-filter count mismatch for `{fingerprint.path}`: manifest "
+                f"has {record.get('num_entries')}, reader has {count}."
+            )
 
-    return selected
+        rejected = record.get("rejected_entries")
+        if not isinstance(rejected, list) or any(
+            isinstance(entry, bool)
+            or not isinstance(entry, int)
+            or entry < 0
+            or entry >= count
+            for entry in rejected
+        ):
+            raise ValueError(f"Invalid rejected entry list for `{fingerprint.path}`.")
+        if len(set(rejected)) != len(rejected):
+            raise ValueError(f"Duplicate rejected entries for `{fingerprint.path}`.")
+
+        rejected_set = set(rejected)
+        eligible.extend(
+            offset + local_entry
+            for local_entry in range(count)
+            if local_entry not in rejected_set
+        )
+        offset += count
+
+    return eligible

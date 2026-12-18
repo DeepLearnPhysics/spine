@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import glob
+import json
 import uuid
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from itertools import accumulate
 from typing import Any
 
@@ -14,9 +16,11 @@ import numpy as np
 from spine.config.factory import resolve_module_provider
 
 from ..dataset.mixed import ENTRY_SELECTION_KEYS
-from ..factories import dataset_factory, reader_factory
-from ..filter.manager import accepted_source_counts
+from ..factories import dataset_factory, reader_factory, writer_factory
 from ..read.base import ReaderBase
+from .backend.hdf5.common import source_id
+from .backend.hdf5.merge import merge_fragments
+from .backend.hdf5.reader import inspect_stage_shard
 from .repository import CacheRepository
 
 
@@ -86,22 +90,20 @@ def validate_cache_pass(
         )
 
 
-def begin_cache_launch(io: dict) -> Callable[[], None] | None:
-    """Register one publication before spawning local workers.
-
-    Scheduler-managed parallel jobs already own a fence spanning all array
-    tasks. Never re-register it here: a delayed task could undo a newer retry.
+@contextmanager
+def begin_cache_launch(
+    io: dict, world_size: int, dtype: str = "float32"
+) -> Iterator[None]:
+    """Plan a local launch and publish only complete source shards.
 
     Parameters
     ----------
     io : dict
-        Private launch configuration to populate with the resolved sources.
-
-    Returns
-    -------
-    callable or None
-        Check for a complete standalone publication after all workers join.
-        Only the scheduler knows when every task in an array has finished.
+        Private launch configuration shared with spawned workers.
+    world_size : int
+        Number of independent local inference workers.
+    dtype : str, default "float32"
+        Precision used to construct the primary dataset parsers.
     """
     writer = _options(io["writer"])
     data = io.get("loader", io).get("dataset") or io.get("reader", {})
@@ -110,81 +112,78 @@ def begin_cache_launch(io: dict) -> Callable[[], None] | None:
     if not path or not writer.get("stage"):
         raise ValueError("Distributed caching requires a repository path and stage.")
 
-    # Freeze glob expansion and filter membership once in the parent. Workers
-    # should never discover a different roster if a source list changes.
-    source, key, sources = _resolve_sources(data)
-    source[key] = sources
-    if writer.get("parallel"):
-        return
+    expected = _plan_sources(data, "reader" in io, dtype)
+    counts = list(expected.values())
 
-    if writer.get("publication_id") is not None:
-        raise ValueError("CacheWriter publication_id requires parallel=True.")
-    publication = uuid.uuid4().hex
-    repository = CacheRepository(path, create=True)
-    stage = writer["stage"]
-    repository.begin_publication(stage, publication)
-    writer.update(
-        parallel=True, expected_sources=len(sources), publication_id=publication
-    )
+    # A scheduler owns the publication across all its tasks. A delayed task
+    # must never re-register an old ID and retire a newer submission.
+    standalone = not writer.get("parallel")
+    if standalone:
+        if writer.get("publication_id") is not None:
+            raise ValueError("CacheWriter publication_id requires parallel=True.")
+        writer.update(
+            parallel=True, expected_sources=len(counts), publication_id=uuid.uuid4().hex
+        )
+        repository = CacheRepository(path, create=True)
+        repository.begin_publication(writer["stage"], writer["publication_id"])
 
-    def verify_publication() -> None:
-        """A missing source or a stale replacement must fail the launch."""
+    # An aligned boundary needs no temporary storage or post-processing.
+    active = min(world_size, sum(counts))
+    split = any(_entry_range(counts, rank, world_size)[2] for rank in range(1, active))
+    writer["path"] = path
+    coordinator = writer_factory(io["writer"]) if split else None
+    try:
+        generation = coordinator.transaction.generation if split else None
+        io["_cache_plan"] = {"counts": counts, "generation": generation}
+        yield
+        if coordinator is not None:
+            _consolidate(coordinator, active, expected)
+    finally:
+        io.pop("_cache_plan", None)
+        if coordinator is not None:
+            coordinator.close()
+
+    if standalone:
+        stage = writer["stage"]
         result = repository.load().stages.get(stage)
         if (
             result is None
             or not result.complete
-            or result.publication_id != publication
+            or result.publication_id != writer["publication_id"]
         ):
             raise RuntimeError(
                 f"Distributed cache stage '{stage}' did not finish publication."
             )
 
-    return verify_publication
 
+def _consolidate(writer, active: int, expected: dict[str, int]) -> None:
+    """Check all workers and publish a single contribution for this task."""
+    transaction = writer.transaction
+    root = transaction.pending_path
+    fragments = {key: [] for key in expected}
+    totals = dict.fromkeys(expected, 0)
+    for rank in range(active):
+        folder = root / str(rank)
+        metadata = folder / "dependencies.json"
+        if not metadata.is_file():
+            raise RuntimeError(f"Cache rank {rank} did not finish.")
+        dependencies = json.loads(metadata.read_text(encoding="utf-8"))
+        if rank and dependencies != transaction.dependencies:
+            raise RuntimeError("Cache workers read different upstream generations.")
+        transaction.dependencies = dependencies
+        for path in folder.glob("*.h5"):
+            record, _ = inspect_stage_shard(str(path), writer.stage)
+            if record.id not in expected:
+                raise ValueError("Unexpected source in distributed cache output.")
+            totals[record.id] += record.num_entries
+            fragments[record.id].append(path)
 
-def _resolve_sources(data: dict) -> tuple[dict, str, list[str]]:
-    """Resolve the primary source roster before opening rank-local datasets."""
-    provider = resolve_module_provider(data, warn_deprecated=False)
-    dataset = _options(data)
-    source = _options(dataset.get("primary", dataset))
-    for block in (dataset, source, _options(dataset.get("cache", {}))):
-        if any(block.get(key) is not None for key in ENTRY_SELECTION_KEYS):
-            raise ValueError(
-                "Distributed caching requires whole sources; use entry_filter instead of entry slicing."
-            )
-
-    if provider in ("cache", "CacheDataset", "CacheReader"):
-        manifest = CacheRepository(source["path"]).load()
-        available = [record.id for record in manifest.sources]
-        sources = source.get("source_ids")
-        if sources is None:
-            sources = available
-        if not set(sources).issubset(available):
-            raise ValueError("Unknown source ID in distributed cache input.")
-        key = "source_ids"
-    else:
-        paths = ReaderBase.resolve_file_paths(
-            source.get("file_keys"),
-            source.pop("file_list", None),
-            source.pop("limit_num_files", None),
-        )
-        entry_filter = dataset.get("entry_filter") or source.get("entry_filter")
-        if entry_filter:
-            counts = accepted_source_counts(entry_filter, paths)
-            paths = [path for path, count in zip(paths, counts) if count]
-
-        # A resolved filename may itself contain glob metacharacters.
-        sources = [
-            path if ReaderBase.is_remote_path(path) else glob.escape(path)
-            for path in paths
-        ]
-        key = "file_keys"
-
-    if not sources or len(set(sources)) != len(sources):
-        raise ValueError(
-            "Distributed caching requires a nonempty list of unique sources."
-        )
-    return source, key, sources
+    if totals != expected:
+        raise ValueError("Cache fragment counts do not match the planned sources.")
+    for key, paths in fragments.items():
+        transaction.touch()
+        merge_fragments(paths, root / f"{key}.h5", writer.stage)
+    writer.finalize()
 
 
 def partition_cache(
@@ -192,8 +191,10 @@ def partition_cache(
     writer: dict,
     rank: int,
     world_size: int,
+    counts: list[int] | None = None,
+    direct: bool = False,
 ) -> None:
-    """Restrict one worker's private input configuration to complete sources.
+    """Restrict one worker's private input configuration to its entry window.
 
     Parameters
     ----------
@@ -206,6 +207,10 @@ def partition_cache(
         Global worker index.
     world_size : int
         Number of independent inference workers.
+    counts : list of int, optional
+        Eligible source lengths supplied by the coordinating launcher.
+    direct : bool, default False
+        Whether the input is a reader rather than a dataset.
     """
     options = _options(writer)
     if not options.get("parallel"):
@@ -213,16 +218,28 @@ def partition_cache(
             "Externally launched cache workers require parallel: true and a "
             "shared publication registered with spine-cache begin."
         )
-    source, key, sources = _resolve_sources(data)
+    if counts is None:
+        _plan_sources(data, direct)
+    dataset = _options(data)
+    source = _options(dataset.get("primary", dataset))
+    key = "source_ids" if "source_ids" in source else "file_keys"
+    sources = source[key]
     # An array task only sees its own part of the global source roster.
     expected = options.get("expected_sources")
     if expected is None or expected < len(sources):
         raise ValueError(
             "expected_sources must cover at least the task's source count."
         )
-    source[key] = sources[rank::world_size]
-    if not source[key]:
-        raise IdleCacheRank
+    if counts is None:
+        # External ranks have no common parent to consolidate fragments.
+        source[key] = sources[rank::world_size]
+        if not source[key]:
+            raise IdleCacheRank
+        return
+
+    first, stop, skip, length = _entry_range(counts, rank, world_size)
+    source[key] = sources[first:stop]
+    dataset.update(n_skip=skip, n_entry=length)
 
 
 def _entry_range(
@@ -242,23 +259,56 @@ def _entry_range(
     return first, stop, skip, length
 
 
-def _entry_counts(data: dict, direct: bool) -> list[int]:
+def _plan_sources(data: dict, direct: bool, dtype: str = "float32") -> dict[str, int]:
     """Use the reader's actual eligible axis without fetching event payloads."""
     # A mixed dataset follows its primary. Its cache projection is resolved
     # later by each worker, after restricting the primary file window.
     dataset = _options(data)
+    source = _options(dataset.get("primary", dataset))
+    for block in (dataset, source, _options(dataset.get("cache", {}))):
+        if any(block.get(key) is not None for key in ENTRY_SELECTION_KEYS):
+            raise ValueError(
+                "Distributed caching requires whole sources; use entry_filter instead of entry slicing."
+            )
+
     primary = dict(dataset.get("primary", data))
     if dataset.get("entry_filter"):
         _options(primary)["entry_filter"] = dataset["entry_filter"]
     if direct:
         reader = reader_factory(primary)
     else:
-        reader = dataset_factory(primary, dtype="float32").reader
+        reader = dataset_factory(primary, dtype=dtype).reader
     try:
         # File offsets and the eligible axis are sorted, including when a
         # filter removes every entry from a file.
         starts = np.searchsorted(reader.entry_index, reader.file_offsets)
-        return np.diff(starts, append=len(reader)).tolist()
+        counts = np.diff(starts, append=len(reader)).tolist()
+        if hasattr(reader, "source_ids"):
+            ids = reader.source_ids
+            source["source_ids"] = [key for key, count in zip(ids, counts) if count]
+        else:
+            ids = []
+            paths = []
+            for i, path in enumerate(reader.file_paths):
+                info = reader.get_source_provenance(i, 0)
+                ids.append(
+                    source_id(
+                        {
+                            key.removeprefix("source_"): value
+                            for key, value in info.items()
+                        }
+                    )
+                )
+                if counts[i]:
+                    paths.append(
+                        path if ReaderBase.is_remote_path(path) else glob.escape(path)
+                    )
+            source.pop("file_list", None)
+            source.pop("limit_num_files", None)
+            source["file_keys"] = paths
+        if len(set(ids)) != len(ids):
+            raise ValueError("Distributed caching requires unique source identities.")
+        return {key: count for key, count in zip(ids, counts) if count}
     finally:
         if hasattr(reader, "close"):
             reader.close()

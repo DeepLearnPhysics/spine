@@ -7,11 +7,13 @@ runs the configured training, inference or analysis workflow.
 """
 
 import os
+from contextlib import nullcontext
 from typing import Optional, Tuple
 
 from .config import normalize_config
 from .control import RunControl
 from .driver import Driver
+from .geo import GeoManager
 from .io.cache.partition import (
     IdleCacheRank,
     begin_cache_launch,
@@ -64,26 +66,31 @@ def run(cfg: dict) -> None:
 
     else:
         # Single-node multi-GPU: launch processes using multiprocessing.spawn
-        verify_publication = None
+        launch = nullcontext()
         if "train" not in cfg and is_cache_writer(cfg.get("io", {}).get("writer")):
             base = cfg["base"]
             validate_cache_pass(
                 cfg["io"].get("loader"), base.get("iterations"), base.get("epochs")
             )
-            verify_publication = begin_cache_launch(cfg["io"])
+            # Planning constructs the primary reader. Some parsers require
+            # geometry even before the first event is loaded.
+            if cfg.get("geo") is not None:
+                GeoManager.initialize_or_get(**cfg["geo"])
+            launch = begin_cache_launch(
+                cfg["io"], world_size, base.get("dtype", "float32")
+            )
         launcher_control = RunControl() if "train" in cfg else None
         if launcher_control is not None:
             # Keep the local launcher alive if it is signaled independently.
             # Worker ranks still synchronize their own stop requests.
             launcher_control.install()
         try:
-            torch.multiprocessing.spawn(
-                run_single,
-                args=(cfg, distributed, world_size, torch_sharing),
-                nprocs=world_size,
-            )
-            if verify_publication is not None:
-                verify_publication()
+            with launch:
+                torch.multiprocessing.spawn(
+                    run_single,
+                    args=(cfg, distributed, world_size, torch_sharing),
+                    nprocs=world_size,
+                )
         finally:
             if launcher_control is not None:
                 launcher_control.restore()

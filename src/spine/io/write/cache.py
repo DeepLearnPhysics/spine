@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +110,7 @@ class CacheWriter:
 
         self.repository = CacheRepository(path, create=True)
         self.stage = stage
+        self._fragment_path: Path | None = None
         self.overwrite_stage = overwrite_stage
         self.transaction = CacheTransaction(
             self.repository,
@@ -132,6 +135,21 @@ class CacheWriter:
             flush_frequency=flush_frequency,
             source_id_names=True,
         )
+
+    def stage_fragment(self, generation: str, rank: int) -> None:
+        """Route this worker's output into a private launch transaction.
+
+        Parameters
+        ----------
+        generation : str
+            UUID of the launcher's pending transaction.
+        rank : int
+            Worker index within the launch.
+        """
+        folder = self.repository.pending_dir / uuid.UUID(generation).hex / str(rank)
+        folder.mkdir()
+        self._fragment_path = folder
+        self._writer.directory = str(folder)
 
     def __call__(self, data: dict[str, Any], cfg: dict[str, Any] | None = None) -> None:
         """Append one batch to the unpublished stage generation.
@@ -170,6 +188,15 @@ class CacheWriter:
         self.transaction.touch()
         self._writer.finalize()
         self._writer.close()
+
+        # Only the launcher may publish a split source. Record completion
+        # and lineage after closing all shards. The launcher owns cleanup.
+        if self._fragment_path is not None:
+            (self._fragment_path / "dependencies.json").write_text(
+                json.dumps(self.transaction.dependencies), encoding="utf-8"
+            )
+            return
+
         pending_files = sorted(self.transaction.pending_path.glob("*.h5"))
         if len(pending_files) == 0:
             raise RuntimeError("Cannot publish a cache stage which wrote no shards.")
