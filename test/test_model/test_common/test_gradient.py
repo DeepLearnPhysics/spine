@@ -197,3 +197,118 @@ def test_gradient_tracker_validates_module_registry_and_iterations():
     assert metrics["gradient_global_rms"] == 0.0
     assert metrics["gradient_global_abs_max"] == 0.0
     assert metrics["gradient_global_missing_fraction"] == 1.0
+
+
+def test_auto_groups_match_standalone_and_nested_parameters():
+    """The same model should produce identical local names in either context."""
+    shower = torch.nn.Sequential(torch.nn.Linear(2, 1), torch.nn.Linear(1, 1))
+    shower[0].weight.grad = torch.tensor([[3.0, 4.0]])
+    shower[1].bias.requires_grad_(False)
+    chain = torch.nn.Module()
+    chain.grappa_shower = shower
+    chain.grappa_shower_loss = torch.nn.Linear(1, 1)
+
+    for model, prefix in [(shower, "network"), (chain, "network.grappa_shower")]:
+        tracker = GradientTracker.from_modules(
+            {"network": model},
+            {
+                "interval": 2,
+                "include_global": False,
+                "auto_groups": [{"prefix": prefix}],
+                "metrics": ["norm"],
+            },
+        )
+        sampled = tracker.collect(1)
+        assert sampled == {
+            "gradient_sampled": 1,
+            "gradient_auto_0_weight_norm": 5.0,
+            "gradient_auto_0_bias_norm": 0.0,
+            "gradient_auto_1_weight_norm": 0.0,
+        }
+        skipped = tracker.collect(0)
+        assert skipped.keys() == sampled.keys()
+        assert skipped.pop("gradient_sampled") == 0
+        assert all(math.isnan(value) for value in skipped.values())
+
+
+def test_auto_groups_reduce_by_relative_depth():
+    """Depth groups can coexist with explicit totals and per-parameter groups."""
+    model = torch.nn.Sequential(torch.nn.Sequential(torch.nn.Linear(1, 1)))
+    model[0][0].weight.grad = torch.tensor([[3.0]])
+    model[0][0].bias.grad = torch.tensor([4.0])
+    tracker = GradientTracker.from_modules(
+        {"network": model},
+        {
+            "groups": {"total": "network.*"},
+            "auto_groups": [
+                {"prefix": "network", "depth": 2, "name": "layer"},
+                {"prefix": "network.0"},
+            ],
+            "metrics": ["abs_max", "norm", "rms"],
+        },
+    )
+    metrics = tracker.collect(0)
+    for name in ("global", "total", "layer_0_0"):
+        assert metrics[f"gradient_{name}_norm"] == 5.0
+        assert metrics[f"gradient_{name}_abs_max"] == 4.0
+        assert metrics[f"gradient_{name}_rms"] == pytest.approx(math.sqrt(12.5))
+    assert metrics["gradient_auto_0_weight_norm"] == 3.0
+    assert metrics["gradient_auto_0_bias_norm"] == 4.0
+    assert len(metrics) == 16
+
+
+@pytest.mark.parametrize(
+    ("metric", "expected"),
+    [("missing_fraction", 0.5), ("abs_max", 3.0), ("nonfinite_count", 0)],
+)
+def test_selected_gradient_metrics(metric, expected):
+    """Individual metrics can be requested without computing a norm."""
+    model = torch.nn.Linear(1, 1)
+    model.bias.grad = torch.tensor([-3.0])
+    tracker = GradientTracker.from_modules({"network": model}, {"metrics": [metric]})
+    assert tracker.collect(0) == {
+        "gradient_sampled": 1,
+        f"gradient_global_{metric}": expected,
+    }
+
+
+@pytest.mark.parametrize(
+    ("config", "error", "match"),
+    [
+        ({"metrics": "norm"}, ValueError, "non-empty list"),
+        ({"metrics": []}, ValueError, "non-empty list"),
+        ({"metrics": ["typo"]}, ValueError, "selected from"),
+        ({"metrics": ["norm", "norm"]}, ValueError, "unique"),
+        ({"auto_groups": {}}, TypeError, "list"),
+        ({"auto_groups": ["network"]}, TypeError, "entry"),
+        ({"auto_groups": [{"prefix": "network", "typo": 1}]}, TypeError, "entry"),
+        ({"auto_groups": [{}]}, ValueError, "prefix"),
+        ({"auto_groups": [{"prefix": "network."}]}, ValueError, "prefix"),
+        ({"auto_groups": [{"prefix": "net"}]}, ValueError, "matched no"),
+        ({"auto_groups": [{"prefix": "network", "depth": 0}]}, ValueError, "depth"),
+        ({"auto_groups": [{"prefix": "network", "depth": True}]}, ValueError, "depth"),
+        ({"auto_groups": [{"prefix": "network", "name": "!"}]}, ValueError, "name"),
+        (
+            {
+                "groups": {"auto_weight": "network.*"},
+                "auto_groups": [{"prefix": "network"}],
+            },
+            ValueError,
+            "Duplicate",
+        ),
+    ],
+)
+def test_invalid_auto_groups_and_metrics(config, error, match):
+    """Reject invalid selections and ambiguous output columns at setup."""
+    with pytest.raises(error, match=match):
+        GradientTracker.from_modules({"network": torch.nn.Linear(1, 1)}, config)
+
+
+def test_auto_groups_reject_colliding_local_paths():
+    """A dotted path must not silently overwrite an underscored parameter."""
+    parameters = {
+        name: torch.nn.Parameter(torch.tensor(1.0))
+        for name in ("network.layer.weight", "network.layer_weight")
+    }
+    with pytest.raises(ValueError, match="Duplicate.*auto_layer_weight"):
+        GradientTracker(parameters, {"auto_groups": [{"prefix": "network"}]})

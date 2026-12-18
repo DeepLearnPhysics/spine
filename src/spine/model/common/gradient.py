@@ -57,6 +57,7 @@ class GradientTracker:
     zeros in sparse gradients are included in the RMS denominator.
     """
 
+    _METRICS = ("norm", "rms", "abs_max", "missing_fraction", "nonfinite_count")
     _GROUP_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
     def __init__(
@@ -73,8 +74,10 @@ class GradientTracker:
             retained, and aliased parameter objects are counted once.
         config : bool or mapping, default True
             ``True`` enables global tracking with an interval of one update.
-            A mapping accepts ``interval``, ``include_global`` and ``groups``.
-            Group values are one glob pattern or a sequence of glob patterns.
+            A mapping accepts ``interval``, ``include_global``, explicit glob
+            ``groups``, prefix-based ``auto_groups`` and a list of ``metrics``.
+            Each automatic group requires a module prefix and optionally a
+            depth relative to that prefix.
 
         Raises
         ------
@@ -96,6 +99,8 @@ class GradientTracker:
         interval = settings.pop("interval", 1)
         include_global = settings.pop("include_global", True)
         group_config = settings.pop("groups", {})
+        auto_groups = settings.pop("auto_groups", [])
+        metrics = settings.pop("metrics", self._METRICS)
         if settings:
             unexpected = ", ".join(sorted(settings))
             raise TypeError(f"Unexpected gradient-tracking options: {unexpected}.")
@@ -108,6 +113,16 @@ class GradientTracker:
         if not isinstance(group_config, Mapping):
             raise TypeError("Gradient-tracking `groups` must be a mapping.")
 
+        if not isinstance(auto_groups, list):
+            raise TypeError("Gradient-tracking `auto_groups` must be a list.")
+        if not isinstance(metrics, (list, tuple)) or not metrics:
+            raise ValueError("Gradient-tracking `metrics` must be a non-empty list.")
+        if any(metric not in self._METRICS for metric in metrics):
+            raise ValueError(f"Gradient metrics must be selected from {self._METRICS}.")
+        if len(set(metrics)) != len(metrics):
+            raise ValueError("Gradient metrics must be unique.")
+
+        self.metrics = tuple(metrics)
         self.interval = interval
         self.named_parameters = self._deduplicate_parameters(named_parameters)
         if not self.named_parameters:
@@ -142,12 +157,57 @@ class GradientTracker:
                 )
             groups[name] = ParameterGroup(name, selected)
 
+        for spec in auto_groups:
+            for group in self._auto_groups(spec):
+                if group.name in groups:
+                    raise ValueError(f"Duplicate gradient group name `{group.name}`.")
+                groups[group.name] = group
+
         if not groups:
             raise ValueError(
                 "Gradient tracking requires `include_global: true` or at least "
                 "one configured group."
             )
         self.groups = groups
+
+    def _auto_groups(self, spec: Mapping[str, Any]) -> list[ParameterGroup]:
+        """Group parameters by their paths relative to one literal module prefix."""
+        if not isinstance(spec, Mapping) or set(spec) - {"prefix", "depth", "name"}:
+            raise TypeError(
+                "Each auto_groups entry accepts only prefix, depth and name."
+            )
+        prefix = spec.get("prefix")
+        if not isinstance(prefix, str) or not prefix or "" in prefix.split("."):
+            raise ValueError("Automatic gradient groups require a valid module prefix.")
+        depth = spec.get("depth")
+        if depth is not None and (
+            not isinstance(depth, int) or isinstance(depth, bool) or depth <= 0
+        ):
+            raise ValueError(
+                "Automatic gradient group depth must be a positive integer."
+            )
+        name = spec.get("name", "auto")
+        if not isinstance(name, str) or not self._GROUP_NAME.fullmatch(name):
+            raise ValueError("Invalid automatic gradient group name.")
+
+        # Group by the original path before sanitizing it. Distinct paths
+        # that yield the same logging key must never silently merge.
+        buckets: dict[str, list[tuple[str, torch.nn.Parameter]]] = {}
+        for path, parameter in self.named_parameters.items():
+            if path.startswith(prefix + "."):
+                local = path[len(prefix) + 1 :]
+                key = ".".join(local.split(".")[:depth])
+                buckets.setdefault(key, []).append((path, parameter))
+        if not buckets:
+            raise ValueError(
+                f"Gradient prefix `{prefix}` matched no trainable parameters."
+            )
+
+        groups = []
+        for key, members in buckets.items():
+            suffix = re.sub("[^A-Za-z0-9_]", "_", key)
+            groups.append(ParameterGroup(f"{name}_{suffix}", tuple(members)))
+        return groups
 
     @staticmethod
     def from_modules(
@@ -266,89 +326,91 @@ class GradientTracker:
             raise ValueError("Gradient-tracking iteration must be nonnegative.")
         sampled = (iteration + 1) % self.interval == 0
         metrics: dict[str, float | int] = {"gradient_sampled": int(sampled)}
+        # Reserve column order independently of sampling and missing gradients.
+        for name in self.groups:
+            for key in self.metrics:
+                metrics[f"gradient_{name}_{key}"] = math.nan
         if not sampled:
-            for name in self.groups:
-                prefix = f"gradient_{name}"
-                for key in (
-                    "norm",
-                    "rms",
-                    "abs_max",
-                    "missing_fraction",
-                    "nonfinite_count",
-                ):
-                    metrics[f"{prefix}_{key}"] = math.nan
             return metrics
 
+        # Automatic grouping can produce hundreds of columns. Batch the
+        # scalar transfers across groups, preserving integer counts.
+        batches: dict[tuple[torch.device, torch.dtype], dict[str, torch.Tensor]] = {}
         with torch.no_grad():
             for name, group in self.groups.items():
-                prefix = f"gradient_{name}"
                 statistics = self._statistics(group)
-                metrics.update(
-                    {f"{prefix}_{key}": value for key, value in statistics.items()}
-                )
+                for key in self.metrics:
+                    column = f"gradient_{name}_{key}"
+                    value = statistics[key]
+                    if isinstance(value, torch.Tensor):
+                        batch = batches.setdefault((value.device, value.dtype), {})
+                        batch[column] = value
+                    else:
+                        metrics[column] = value
+
+            for batch in batches.values():
+                metrics.update(zip(batch, torch.stack(list(batch.values())).tolist()))
         return metrics
 
-    @staticmethod
-    def _statistics(group: ParameterGroup) -> dict[str, float | int]:
-        """Reduce one parameter group's current gradients to scalar summaries."""
-        sum_squares: torch.Tensor | None = None
-        absolute_max: torch.Tensor | None = None
-        nonfinite_count: torch.Tensor | None = None
+    def _statistics(
+        self, group: ParameterGroup
+    ) -> dict[str, torch.Tensor | float | int]:
+        """Reduce one group's gradients without synchronizing with the host."""
+        totals: dict[str, torch.Tensor] = {}
         present_elements = 0
         missing_parameters = 0
-
+        need_squares = "norm" in self.metrics or "rms" in self.metrics
         for _, parameter in group.named_parameters:
             gradient = parameter.grad
             if gradient is None:
                 missing_parameters += 1
                 continue
+            if self.metrics == ("missing_fraction",):
+                continue
 
-            # Sparse optimizers store only nonzero values, but RMS describes
-            # the full logical parameter tensor, including its implicit zeros.
+            # Sparse zeros contribute to the RMS denominator, but need not
+            # be materialized for any of the reductions.
             values = gradient.coalesce().values() if gradient.is_sparse else gradient
             present_elements += gradient.numel()
-            squares = values.detach().float().square().sum()
-            current_max = (
-                values.detach().abs().float().max()
-                if values.numel()
-                else squares.new_zeros(())
+            current = {}
+            if need_squares:
+                current["squares"] = values.float().square().sum()
+            if "abs_max" in self.metrics:
+                current["abs_max"] = (
+                    values.abs().float().max()
+                    if values.numel()
+                    else values.new_zeros((), dtype=torch.float32)
+                )
+            if "nonfinite_count" in self.metrics:
+                current["nonfinite_count"] = (~torch.isfinite(values)).sum()
+
+            for key, value in current.items():
+                if key not in totals:
+                    totals[key] = value
+                else:
+                    value = value.to(totals[key].device)
+                    if key == "abs_max":
+                        totals[key] = torch.maximum(totals[key], value)
+                    else:
+                        totals[key] = totals[key] + value
+
+        # Missing gradients contribute zero to the norm. Keep the missing
+        # fraction separate so an unused parameter is distinguishable from zero.
+        statistics: dict[str, torch.Tensor | float | int] = {}
+        if "norm" in self.metrics:
+            statistics["norm"] = totals["squares"].sqrt() if totals else 0.0
+        if "rms" in self.metrics:
+            statistics["rms"] = (
+                (totals["squares"] / present_elements).sqrt()
+                if present_elements
+                else 0.0
             )
-            current_nonfinite = (~torch.isfinite(values)).sum()
-            if sum_squares is None:
-                sum_squares = squares
-                absolute_max = current_max
-                nonfinite_count = current_nonfinite
-            else:
-                sum_squares = sum_squares + squares.to(sum_squares.device)
-                absolute_max = torch.maximum(
-                    absolute_max, current_max.to(absolute_max.device)
-                )
-                nonfinite_count = nonfinite_count + current_nonfinite.to(
-                    nonfinite_count.device
-                )
-
-        parameter_count = len(group.named_parameters)
-        missing_fraction = missing_parameters / parameter_count
-        if sum_squares is None:
-            norm = 0.0
-            rms = 0.0
-            maximum = 0.0
-            nonfinite = 0
-        else:
-            # Transfer one compact summary per group, avoiding a device
-            # synchronization for every individual parameter tensor.
-            summary = torch.stack(
-                (sum_squares, absolute_max, nonfinite_count.to(sum_squares.dtype))
-            ).tolist()
-            squared, maximum, nonfinite_value = summary
-            norm = math.sqrt(squared)
-            rms = math.sqrt(squared / present_elements)
-            nonfinite = int(nonfinite_value)
-
-        return {
-            "norm": norm,
-            "rms": rms,
-            "abs_max": maximum,
-            "missing_fraction": missing_fraction,
-            "nonfinite_count": nonfinite,
-        }
+        if "missing_fraction" in self.metrics:
+            statistics["missing_fraction"] = missing_parameters / len(
+                group.named_parameters
+            )
+        if "nonfinite_count" in self.metrics:
+            statistics["nonfinite_count"] = totals.get("nonfinite_count", 0)
+        if "abs_max" in self.metrics:
+            statistics["abs_max"] = totals.get("abs_max", 0.0)
+        return statistics

@@ -144,7 +144,7 @@ groups select canonical parameter names with shell-style glob patterns::
            - "loss.*log_variances.*"
 
 Names begin with ``network.`` or ``loss.`` and are resolved after configured
-parameter freezing but before distributed wrappers are installed. Each sampled
+parameter freezing but before distributed wrappers are installed. By default, each sampled
 group reports its L2 norm, RMS value, maximum absolute value, missing-gradient
 fraction and non-finite element count through the normal CSV and TensorBoard
 backends. ``interval`` follows completed optimizer updates: an interval of 100
@@ -155,6 +155,38 @@ Set ``include_global: false`` when only explicit groups are desired. Group names
 must contain letters, numbers and underscores and must match at least one
 trainable parameter, allowing misspelled or stale selections to fail during
 model construction rather than silently producing empty diagnostics.
+
+Automatic gradient groups
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use ``auto_groups`` to compare a module trained in isolation with the same
+module in a full chain. For example, to log the L2 norm of every trainable
+GrapPA shower parameter and the combined shower norm, use::
+
+   train:
+     gradient_tracking:
+       include_global: false
+       metrics: [norm]
+       groups:
+         shower: "network.grappa_shower.*"
+       auto_groups:
+         - prefix: network.grappa_shower
+
+For a standalone run, change the glob to ``"network.*"`` and the prefix to
+``network``. Both runs report ``gradient_shower_norm`` and use the same local
+parameter names. For example, ``node_encoder.layer1.weight`` produces
+``gradient_auto_node_encoder_layer1_weight_norm``.
+
+The prefix matches a literal module path. Set ``depth: 1`` alongside ``prefix``
+to combine all parameters under each immediate child, or ``depth: 2`` to keep
+two path components. Omit ``depth`` for one group per parameter. Set ``name``
+to replace the default ``auto`` label when tracking multiple modules.
+Punctuation in local paths becomes underscores. Unmatched prefixes and
+duplicate group names raise errors during initialization.
+
+The optional ``metrics`` list applies to all groups. Choose any non-empty
+subset of ``norm``, ``rms``, ``abs_max``, ``missing_fraction`` and
+``nonfinite_count``. The sampling indicator is always logged.
 
 Sparse CNN lattice phase
 ------------------------
