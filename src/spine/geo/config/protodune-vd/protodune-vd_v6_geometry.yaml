@@ -1,6 +1,6 @@
 name: ProtoDUNE-VD
 tag: protodunevd_v6
-version: 5
+version: 6
 up_dir: [1.0, 0.0, 0.0]
 gdml: protodunevd_v6_ggd.gdml
 tpc:
