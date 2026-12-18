@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- Group gradient diagnostics automatically by parameter or module depth and
+  select which metrics to log. The relative naming and depth grouping come
+  from Muhammad Bilal Azam's (@mbilalazam) GrapPA shower study in #193.
+
 ## [1.6.0] - 2026-12-18
 
 ### Added

@@ -315,9 +315,9 @@ class ModelManager:
             and starts the configured scheduler from its initial state.
         gradient_tracking : bool or mapping, optional
             Enable post-backward gradient diagnostics. A mapping accepts a
-            positive ``interval``, an ``include_global`` flag and named
-            ``groups`` of parameter-name glob patterns. Canonical parameter
-            names begin with ``network.`` or ``loss.``.
+            positive ``interval``, an ``include_global`` flag, named glob
+            ``groups``, prefix-based ``auto_groups`` and a list of ``metrics``.
+            Canonical parameter names begin with ``network.`` or ``loss.``.
         """
         # Turn train on
         self.train = True

@@ -249,7 +249,8 @@ def test_manager_tracks_gradients_after_freezing_and_before_updates(monkeypatch)
                 "groups": {
                     "head": "network.head.*",
                     "objective": "loss.*",
-                }
+                },
+                "auto_groups": [{"prefix": "network.head"}],
             },
         },
     )
@@ -265,6 +266,10 @@ def test_manager_tracks_gradients_after_freezing_and_before_updates(monkeypatch)
     assert result["gradient_sampled"] == 1
     assert result["gradient_global_norm"] > 0.0
     assert result["gradient_head_missing_fraction"] == 0.0
+    assert result["gradient_head_norm"] ** 2 == pytest.approx(
+        result["gradient_auto_weight_norm"] ** 2
+        + result["gradient_auto_bias_norm"] ** 2
+    )
     assert result["gradient_objective_missing_fraction"] == 0.0
 
 
