@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-18
+
+### Added
+
+- Apply YAML modifiers directly from the CLI with repeatable `--include` flags.
+  SPINE loads the base configuration first, applies each file in order, then
+  applies command-line overrides such as `--set` (#208).
+- Add ProtoDUNE-VD geometry v6 as the default. Select version 5 explicitly
+  to reproduce earlier runs. The active detector dimensions and positions
+  are unchanged (#207).
+- Retain raw classification logits on reconstructed particles
+  (`pid_logits`, `primary_logits`, `orient_logits`) and fragments
+  (`primary_logits`) for downstream analysis (#206).
+
 ## [1.5.8] - 2026-12-08
 
 ### Fixed
