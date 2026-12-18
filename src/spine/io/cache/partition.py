@@ -1,15 +1,20 @@
-"""Whole-source ownership for distributed cache inference."""
+"""Contiguous entry ownership for distributed cache inference."""
 
 from __future__ import annotations
 
 import glob
 import uuid
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Mapping
+from itertools import accumulate
 from typing import Any
+
+import numpy as np
 
 from spine.config.factory import resolve_module_provider
 
 from ..dataset.mixed import ENTRY_SELECTION_KEYS
+from ..factories import dataset_factory, reader_factory
 from ..filter.manager import accepted_source_counts
 from ..read.base import ReaderBase
 from .repository import CacheRepository
@@ -218,3 +223,42 @@ def partition_cache(
     source[key] = sources[rank::world_size]
     if not source[key]:
         raise IdleCacheRank
+
+
+def _entry_range(
+    counts: list[int], rank: int, world_size: int
+) -> tuple[int, int, int, int]:
+    """Map a balanced contiguous interval onto its minimal source window."""
+    size, extra = divmod(sum(counts), world_size)
+    start = rank * size + min(rank, extra)
+    length = size + int(rank < extra)
+    if not length:
+        raise IdleCacheRank
+
+    ends = list(accumulate(counts))
+    first = bisect_right(ends, start)
+    stop = bisect_left(ends, start + length) + 1
+    skip = start - (ends[first - 1] if first else 0)
+    return first, stop, skip, length
+
+
+def _entry_counts(data: dict, direct: bool) -> list[int]:
+    """Use the reader's actual eligible axis without fetching event payloads."""
+    # A mixed dataset follows its primary. Its cache projection is resolved
+    # later by each worker, after restricting the primary file window.
+    dataset = _options(data)
+    primary = dict(dataset.get("primary", data))
+    if dataset.get("entry_filter"):
+        _options(primary)["entry_filter"] = dataset["entry_filter"]
+    if direct:
+        reader = reader_factory(primary)
+    else:
+        reader = dataset_factory(primary, dtype="float32").reader
+    try:
+        # File offsets and the eligible axis are sorted, including when a
+        # filter removes every entry from a file.
+        starts = np.searchsorted(reader.entry_index, reader.file_offsets)
+        return np.diff(starts, append=len(reader)).tolist()
+    finally:
+        if hasattr(reader, "close"):
+            reader.close()

@@ -318,3 +318,28 @@ def test_incomplete_launch_and_scheduler_retry(tmp_path, monkeypatch):
     verify()
     run_worker(io, 1)
     assert [s.num_entries for s in CacheRepository(path).load().sources] == [5, 7, 3]
+
+
+def test_entry_windows():
+    """Cover every eligible entry once with at most one entry of imbalance."""
+    from spine.io.cache.partition import IdleCacheRank, _entry_range
+
+    for counts in ([8], [5, 7, 3, 1, 1], [1000] * 5, [3] * 4, [1, 1]):
+        entries = [(i, j) for i, count in enumerate(counts) for j in range(count)]
+        for world in range(1, 9):
+            selected = []
+            lengths = []
+            for rank in range(world):
+                if rank >= len(entries):
+                    with pytest.raises(IdleCacheRank):
+                        _entry_range(counts, rank, world)
+                    lengths.append(0)
+                    continue
+                first, stop, skip, length = _entry_range(counts, rank, world)
+                window = [pair for pair in entries if first <= pair[0] < stop]
+                chunk = window[skip : skip + length]
+                assert (chunk[0][0], chunk[-1][0]) == (first, stop - 1)
+                selected.extend(chunk)
+                lengths.append(length)
+            assert selected == entries
+            assert max(lengths) - min(lengths) <= 1
