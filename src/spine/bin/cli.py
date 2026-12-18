@@ -8,6 +8,8 @@ import sys
 from textwrap import dedent
 from warnings import warn
 
+import yaml
+
 from spine.banner import format_banner
 from spine.bin.dataset import (
     DatasetSelection,
@@ -17,7 +19,12 @@ from spine.bin.dataset import (
 )
 from spine.bin.info import get_version, show_info
 from spine.bin.weight import apply_module_weight_overrides
-from spine.config import apply_overrides, load_config_file, to_inference_config
+from spine.config import (
+    apply_overrides,
+    load_config,
+    load_config_file,
+    to_inference_config,
+)
 from spine.config.factory import resolve_module_provider
 from spine.config.loader import resolve_config_path, resolve_downloads
 from spine.logging import configure_rank_logging
@@ -66,6 +73,7 @@ def main(
     graceful_stop_file: str | None = None,
     inference: bool = False,
     export_weights: str | None = None,
+    includes: list[str] | None = None,
 ) -> None:
     """Main driver for training/validation/inference/analysis.
 
@@ -169,6 +177,9 @@ def main(
     export_weights : str, optional
         Compose the configured model checkpoints into one CPU inference
         checkpoint and exit without initializing data I/O.
+    includes : list[str], optional
+        Additional configuration files to include in order after the base
+        configuration and before command-line overrides.
     """
     # Identify the application before configuration loading, which may itself
     # trigger download/cache messages or validation warnings.
@@ -179,13 +190,21 @@ def main(
         print(format_banner(get_version()), end="")
         print("\nStartup\n-------")
         print(f"Configuration: {config}")
+        for path in includes or []:
+            print(f"Include:       {path}")
 
     # Load the configuration tools to find the appropriate config file
     cfg_file = resolve_config_path(config, current_dir=os.getcwd())
 
     # Preserve downloads until composition and CLI overrides select the
     # resources that will actually be used.
-    cfg = load_config_file(cfg_file, download=False)
+    if includes:
+        # Compose one YAML bundle so directives and compatibility checks can
+        # refer to earlier includes, just as in a hand-written wrapper.
+        bundle = yaml.safe_dump({"include": [cfg_file, *includes]})
+        cfg = load_config(bundle, root_dir=os.getcwd(), download=False)
+    else:
+        cfg = load_config_file(cfg_file, download=False)
 
     # If there is no base block, build one
     if "base" not in cfg:
@@ -422,6 +441,8 @@ def build_parser() -> argparse.ArgumentParser:
                   Show system and dependency information.
               spine -c config.yaml
                   Run training or inference from a configuration file.
+              spine -c config.yaml --include data.yaml --include lite.yaml
+                  Apply additional configuration files in order.
               spine -c config.yaml --set io.loader.batch_size=8
                   Override a configuration parameter.
               spine -c config.yaml --set base.iterations=1000 \\
@@ -469,6 +490,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         required=False,
         help="Path to the configuration file (requires torch dependencies)",
+    )
+
+    parser.add_argument(
+        "--include",
+        action="append",
+        dest="includes",
+        metavar="PATH",
+        help="Include a YAML file after the base configuration and before CLI "
+        "overrides. Repeat to include multiple files in order.",
     )
 
     # Main and validation datasets expose the same selection contract.
@@ -616,6 +646,7 @@ def cli() -> None:
     # For actual training/inference, call the main function
     main(
         config=config_file,
+        includes=args.includes,
         source=args.source,
         source_list=args.source_list,
         output=args.output,

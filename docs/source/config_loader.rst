@@ -220,6 +220,30 @@ Usage in Python
    print(cfg['io']['loader']['batch_size'])  # 8
    print(cfg['model']['modules']['uresnet']['depth'])  # 5
 
+Command-Line Includes
+---------------------
+
+Use ``--include`` once per additional YAML file. For example, a production job
+can apply data and output modifiers without writing a wrapper file.
+
+.. code-block:: bash
+
+   spine -c full_chain.yaml --include data.yaml --include lite.yaml
+
+SPINE composes the files in the same order as this YAML bundle:
+
+.. code-block:: yaml
+
+   include:
+     - full_chain.yaml
+     - data.yaml
+     - lite.yaml
+
+Relative command-line paths are searched in the working directory and then
+in ``SPINE_CONFIG_PATH``. Nested includes remain relative to the file that
+declares them. The base configuration determines ``base.parent_path``.
+Command-line overrides such as ``--set`` apply after composition.
+
 Command-Line Overrides
 ----------------------
 

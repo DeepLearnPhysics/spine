@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from spine.bin import cli as cli_module
+from spine.config import ConfigIncludeError
 
 
 def test_main_updates_reader_config_and_runs(monkeypatch, tmp_path, capsys):
@@ -81,6 +82,71 @@ def test_main_updates_reader_config_and_runs(monkeypatch, tmp_path, capsys):
         f"Configuration: {config_path}\n"
         "Resource:      /cache/model.ckpt (cached)\n\n"
     ) in output
+
+
+def test_cli_composes_includes_before_overrides(monkeypatch, tmp_path):
+    """Repeated includes should behave like an ordered YAML bundle."""
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SPINE_CONFIG_PATH", str(configs))
+    (configs / "base.yaml").write_text(
+        "__meta__: {kind: fragment}\nio: {reader: {n_entry: 1, n_skip: 0}}\n",
+        encoding="utf-8",
+    )
+    (configs / "data.yaml").write_text(
+        "__meta__: {kind: fragment}\ninclude: common.yaml\n",
+        encoding="utf-8",
+    )
+    (configs / "common.yaml").write_text(
+        "__meta__: {kind: fragment}\nbuild: {mode: reco}\n"
+        "override: {io.reader.n_entry: 2, io.reader.n_skip: 4}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "lite.yaml").write_text(
+        "__meta__: {kind: fragment}\noverride: {io.reader.n_entry: 3}\n",
+        encoding="utf-8",
+    )
+    captured = {}
+    monkeypatch.setattr("spine.main.run", lambda cfg: captured.update(cfg))
+    monkeypatch.setattr(
+        cli_module.sys,
+        "argv",
+        [
+            "spine",
+            "-c",
+            "base.yaml",
+            "--include",
+            "data.yaml",
+            "--include",
+            "lite.yaml",
+            "--set",
+            "io.reader.n_skip=5",
+        ],
+    )
+
+    cli_module.cli()
+
+    assert captured["base"]["parent_path"] == str(configs)
+    assert captured["build"]["mode"] == "reco"
+    assert captured["io"]["reader"] == {"n_entry": 3, "n_skip": 5}
+
+
+def test_cli_missing_include(monkeypatch, tmp_path):
+    """Report a missing modifier before dispatching the run."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SPINE_CONFIG_PATH", raising=False)
+    (tmp_path / "base.yaml").write_text(
+        "__meta__: {kind: fragment}\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        cli_module.sys,
+        "argv",
+        ["spine", "-c", "base.yaml", "--include", "missing.yaml"],
+    )
+
+    with pytest.raises(ConfigIncludeError, match="missing.yaml"):
+        cli_module.cli()
 
 
 def test_main_updates_loader_dataset(monkeypatch, tmp_path):
@@ -1108,6 +1174,7 @@ def test_cli_entry_point_paths(monkeypatch):
             return SimpleNamespace(
                 info=False,
                 config="config.yaml",
+                includes=None,
                 source=["input.root"],
                 source_list=None,
                 val_source=["validation.root"],
