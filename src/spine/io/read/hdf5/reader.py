@@ -603,6 +603,20 @@ class HDF5Reader(ProductGroupBackend, RegionReferenceBackend, ReaderBase):
         )
         return result
 
+    def __getstate__(self) -> dict[str, Any]:
+        """Serialize reader metadata without process-local HDF5 handles.
+
+        Spawned data-loader workers receive an independent reader and reopen
+        files lazily. Do not close or mutate the parent's live handle caches:
+        it may continue reading while the serialized copy is in use.
+        """
+        state = self.__dict__.copy()
+        state["_file_handles"] = {}
+        state["_product_handles"] = {}
+        state["_product_object_handles"] = {}
+        state["_handle_pid"] = None
+        return state
+
     def close(self) -> None:
         """Close any persistent HDF5 handles owned by this reader.
 

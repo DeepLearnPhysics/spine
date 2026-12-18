@@ -1,6 +1,7 @@
 """Tests for the HDF5 reader."""
 
 import multiprocessing
+import pickle
 
 import h5py
 import numpy as np
@@ -2514,3 +2515,87 @@ def test_empty_particle_table_round_trip_collates(tmp_path, cache, many, empty_f
         )
     finally:
         reader.close()
+
+
+def _read_spawned_reader(reader, queue):
+    """Exercise a reader passed by spawn after its parent has read an event."""
+    clean = not (
+        reader._file_handles
+        or reader._product_handles
+        or reader._product_object_handles
+        or reader._handle_pid
+    )
+    entry = reader.get(0)
+    queue.put((clean, int(entry["index"]), bool(reader._file_handles)))
+    reader.close()
+
+
+@pytest.mark.parametrize("format_version", [1, 2, "cache"])
+def test_open_hdf5_reader_can_be_spawned(tmp_path, format_version):
+    """Warm readers serialize without handles and reopen in spawned workers."""
+    if format_version == "cache":
+        path = tmp_path / "spawn_cache.h5"
+        _write_cache_shard(path)
+        reader = HDF5ShardReader("deghosting", str(path), build_classes=False)
+    else:
+        path = tmp_path / "spawn_events.h5"
+        with HDF5Writer(
+            str(path), overwrite=True, format_version=format_version
+        ) as writer:
+            writer({"index": np.array([0]), "tensor": [np.ones((2, 3))]}, cfg={})
+        reader = HDF5Reader(str(path), build_classes=False)
+    expected = reader.get(0)
+    handles = dict(reader._file_handles)
+    assert handles
+    context = multiprocessing.get_context("spawn")
+    queue = context.Queue()
+    process = context.Process(target=_read_spawned_reader, args=(reader, queue))
+    try:
+        process.start()
+        assert queue.get(timeout=30) == (True, int(expected["index"]), True)
+        process.join(timeout=30)
+        assert process.exitcode == 0
+        assert reader._file_handles == handles
+        assert all(handle.id.valid for handle in handles.values())
+        assert reader.get(0)["index"] == expected["index"]
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=10)
+        queue.close()
+        queue.join_thread()
+        reader.close()
+
+
+def test_hdf5_pickle_drops_product_handles_without_closing_parent(tmp_path):
+    """Typed product and object caches are rebuilt after a pickle round trip."""
+    path = tmp_path / "typed_spawn.h5"
+    with HDF5Writer(str(path), overwrite=True, format_version=2) as writer:
+        writer(
+            {
+                "index": np.array([0]),
+                "run_info": [RunInfo(1, 2, 3)],
+                "tensor": [np.ones((2, 3), dtype=np.float32)],
+            },
+            cfg={},
+        )
+    reader = HDF5Reader(str(path))
+    first = reader.get(0)
+    assert reader._file_handles and reader._product_handles
+    assert reader._product_object_handles
+    restored = pickle.loads(pickle.dumps(reader))
+    try:
+        assert restored._file_handles == {}
+        assert restored._product_handles == {}
+        assert restored._product_object_handles == {}
+        assert restored._handle_pid is None
+        assert restored._product_object_schemas == reader._product_object_schemas
+        assert all(handle.id.valid for handle in reader._file_handles.values())
+        other = restored.get(0)
+        assert other["run_info"].run == first["run_info"].run
+        np.testing.assert_array_equal(other["tensor"], first["tensor"])
+        restored.close()
+        np.testing.assert_array_equal(reader.get(0)["tensor"], first["tensor"])
+    finally:
+        reader.close()
+        restored.close()

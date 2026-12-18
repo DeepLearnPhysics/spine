@@ -423,7 +423,7 @@ class IndexBatch(BatchBase):
         Parameters
         ----------
         dtype : torch.dtype, optional
-            Data type of the tensor to create
+            Accepted for API compatibility; indexes remain integers.
         device : torch.device, optional
             Device on which to put the tensor
 
@@ -436,16 +436,18 @@ class IndexBatch(BatchBase):
         if not self.is_numpy:
             return self
 
+        # Preserve integer identity even when the model requests float features.
+        del dtype
         if not self.is_list:
-            data = self._to_tensor(self.data, dtype, device)
+            data = self._to_tensor(self.data, device=device)
         else:
-            data = [self._to_tensor(d, dtype, device) for d in self.data]
+            data = [self._to_tensor(d, device=device) for d in self.data]
 
-        counts = self._to_tensor(self.counts, dtype, device)
-        spans = self._to_tensor(self.spans, dtype, device)
+        counts = self.counts
+        spans = self.spans
 
         single_counts = None
         if self.is_list:
-            single_counts = self._to_tensor(self.single_counts, dtype, device)
+            single_counts = self.single_counts
 
         return IndexBatch(data, spans, counts, single_counts)

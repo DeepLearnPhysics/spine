@@ -540,7 +540,7 @@ class TensorBatch(BatchBase):
         Returns
         -------
         TensorBatch
-            New `TensorBatch` object with an underlying np.ndarray tensor.
+            NumPy-backed batch with integer row counts.
         """
         # If the underlying data is of the right type, nothing to do
         if self.is_numpy:
@@ -572,14 +572,16 @@ class TensorBatch(BatchBase):
         Returns
         -------
         TensorBatch
-            New `TensorBatch` object with an underlying np.ndarray tensor.
+            PyTorch-backed batch. Row counts remain exact CPU integers.
         """
         # If the underlying data is of the right type, nothing to do
         if not self.is_numpy:
             return self
 
         data = self._to_tensor(self.data, dtype, device)
-        counts = self._to_tensor(self.counts, dtype, device)
+        # Counts are structural integers, not features. A float32 conversion
+        # rounds counts above 2**24; half precision loses accuracy even sooner.
+        counts = self.counts
 
         return TensorBatch(
             data,
