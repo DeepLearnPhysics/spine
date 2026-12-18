@@ -223,6 +223,22 @@ class ReaderBase(ABC):
         max_print_files : int, default 10
             Maximum number of loaded file names to be printed
         """
+        self.file_paths = self.resolve_file_paths(file_keys, file_list, limit_num_files)
+
+        # Print out the list of loaded files
+        num_files = len(self.file_paths)
+        file_list = " - " + "\n - ".join(self.file_paths[:max_print_files])
+        file_list += "\n ... \n" if num_files > max_print_files else "\n"
+        logger.info("Will load %d file(s):\n%s", num_files, file_list)
+
+    @classmethod
+    def resolve_file_paths(
+        cls,
+        file_keys: str | list[str] | None = None,
+        file_list: str | None = None,
+        limit_num_files: int | None = None,
+    ) -> list[str]:
+        """Resolve the ordered input roster without opening any event files."""
         # Some basic checks
         if file_keys is None and file_list is None:
             raise ValueError(
@@ -250,11 +266,11 @@ class ReaderBase(ABC):
 
         # Convert the file keys to a list of file paths with glob
         assert file_keys is not None  # For the linter's sake
-        self.file_paths = []
+        paths = []
         if isinstance(file_keys, str):
             file_keys = [file_keys]
         for file_key in file_keys:
-            if self.is_remote_path(file_key):
+            if cls.is_remote_path(file_key):
                 file_paths = [file_key]
             else:
                 file_paths = glob.glob(file_key)
@@ -263,20 +279,11 @@ class ReaderBase(ABC):
                         f"File key {file_key} yielded no compatible path."
                     )
             for path in file_paths:
-                if (
-                    limit_num_files is not None
-                    and len(self.file_paths) >= limit_num_files
-                ):
+                if limit_num_files is not None and len(paths) >= limit_num_files:
                     break
-                self.file_paths.append(path)
+                paths.append(path)
 
-        self.file_paths = sorted(self.file_paths)
-
-        # Print out the list of loaded files
-        num_files = len(self.file_paths)
-        file_list = " - " + "\n - ".join(self.file_paths[:max_print_files])
-        file_list += "\n ... \n" if num_files > max_print_files else "\n"
-        logger.info("Will load %d file(s):\n%s", num_files, file_list)
+        return sorted(paths)
 
     def process_run_info(self) -> None:
         """Process the run information.

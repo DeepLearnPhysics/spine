@@ -4,6 +4,8 @@
 
 ### Added
 
+- Build inference caches across multiple GPUs by assigning whole source files
+  to each worker, including within scheduler array tasks (#195).
 - Group gradient diagnostics automatically by parameter or module depth and
   select which metrics to log. The relative naming and depth grouping come
   from Muhammad Bilal Azam's (@mbilalazam) GrapPA shower study in #193.

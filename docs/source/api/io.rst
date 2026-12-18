@@ -325,6 +325,33 @@ transaction heartbeat, protecting both their pending data and shards being
 moved into publication. This command is recovery maintenance, not a required
 step in a successful production pipeline.
 
+To build a cache on four GPUs in one node, use the usual cache writer and
+set the following options in your inference configuration.
+
+.. code-block:: yaml
+
+   base:
+     world_size: 4
+     iterations: -1
+
+SPINE assigns whole input files to ranks in round-robin order. Each worker
+runs inference independently, so uneven files need no padding or DDP
+synchronization. Ranks without files exit early. For best utilization, supply
+at least one file per GPU and use files of similar size. As usual,
+``batch_size`` is global and ``minibatch_size`` is per GPU.
+
+Use one complete pass with an ordered loader. Leave shuffling, custom
+samplers and ``drop_last`` disabled. Use ``entry_filter`` for exclusions
+instead of slicing by entry index. Mixed inputs follow the primary file
+assignment and cache-only inputs distribute the source IDs.
+
+For a standalone launch, SPINE registers the publication and verifies that
+the stage is complete after all workers finish. Leave ``parallel`` unset.
+For scheduler arrays, each task can use multiple GPUs on its own disjoint
+file list. Keep the publication ID and expected source count global across
+tasks. Externally launched ranks (with ``RANK`` set) also require this
+pre-registered parallel writer configuration.
+
 Scheduler arrays may build one repository without a final HDF5 merge by
 setting ``parallel: true`` on every cache writer. Each task publishes a
 disjoint set of source shards under the manifest lock. The first stage grows

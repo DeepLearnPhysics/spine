@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import warnings
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from typing import Any
 
 from spine.config.factory import parse_module_config, resolve_module_provider
@@ -12,6 +13,7 @@ from spine.geo import GeoManager
 from spine.utils.conditional import TORCH_AVAILABLE
 from spine.utils.stopwatch import StopwatchManager
 
+from .cache.partition import is_cache_writer, partition_cache, validate_cache_pass
 from .factories import dataset_factory, loader_factory, reader_factory, writer_factory
 from .unwrap import Unwrapper
 
@@ -148,6 +150,22 @@ class IOManager:
             raise ValueError(
                 "Must specify either `iterations` or `epochs` parameters, not both."
             )
+
+        if distributed and is_cache_writer(writer):
+            if rank is None or not 0 <= rank < world_size:
+                raise ValueError("Distributed caching requires a valid rank.")
+            validate_cache_pass(loader, iterations, epochs)
+
+            # Preserve the global batch-size convention, but never apply an
+            # event-level distributed sampler to a rank's complete sources.
+            loader, dataset, reader = deepcopy((loader, dataset, reader))
+            data = (
+                loader["dataset"]
+                if loader is not None
+                else (dataset if dataset is not None else reader)
+            )
+            partition_cache(data, writer, rank, world_size)
+            distributed = False
 
         # Initialize attributes to default values before calling setup methods.
         self.watch = StopwatchManager()
