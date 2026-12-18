@@ -829,7 +829,20 @@ def eligible_entries_from_manifest(
 
 
 def accepted_source_counts(path: str | Path, sources: Sequence[str]) -> list[int]:
-    """Count eligible entries per file before partitioning a filtered job."""
+    """Count eligible entries per file before partitioning a filtered job.
+
+    Parameters
+    ----------
+    path : str or Path
+        Entry-filter manifest.
+    sources : sequence of str
+        Resolved input paths in reader order.
+
+    Returns
+    -------
+    list of int
+        Number of retained entries for each source, including zeros.
+    """
     return [
         record["num_entries"] - len(_validated_rejected_entries(record))
         for record in _source_records(path, sources)

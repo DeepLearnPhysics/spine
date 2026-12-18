@@ -238,7 +238,22 @@ class ReaderBase(ABC):
         file_list: str | None = None,
         limit_num_files: int | None = None,
     ) -> list[str]:
-        """Resolve the ordered input roster without opening any event files."""
+        """Resolve the ordered input roster without opening any event files.
+
+        Parameters
+        ----------
+        file_keys : str or list of str, optional
+            File names or glob patterns.
+        file_list : str, optional
+            Text file containing one input pattern per line.
+        limit_num_files : int, optional
+            Maximum number of matches to keep before sorting.
+
+        Returns
+        -------
+        list of str
+            Sorted input paths.
+        """
         # Some basic checks
         if file_keys is None and file_list is None:
             raise ValueError(

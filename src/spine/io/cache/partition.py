@@ -20,7 +20,18 @@ class IdleCacheRank(Exception):
 
 
 def is_cache_writer(writer: Mapping[str, Any] | None) -> bool:
-    """Recognize cache writers before constructing any I/O resources."""
+    """Recognize cache writers before constructing any I/O resources.
+
+    Parameters
+    ----------
+    writer : mapping or None
+        Output configuration from the I/O block.
+
+    Returns
+    -------
+    bool
+        Whether the configured provider is the cache writer.
+    """
     return writer is not None and resolve_module_provider(
         writer, warn_deprecated=False
     ) in ("cache", "CacheWriter")
@@ -34,7 +45,22 @@ def _options(block: dict) -> dict:
 def validate_cache_pass(
     loader: Mapping | None, iterations: int | None, epochs: float | None
 ) -> None:
-    """Require one ordered, complete pass before registering or writing a stage."""
+    """Require one ordered, complete pass before registering or writing a stage.
+
+    Parameters
+    ----------
+    loader : mapping or None
+        Loader settings, omitted for direct reader or dataset input.
+    iterations : int or None
+        Negative for a complete pass, omitted for an epoch-based run.
+    epochs : float or None
+        Exactly one for an epoch-based run, otherwise omitted.
+
+    Raises
+    ------
+    ValueError
+        If workers could reorder, repeat or skip entries.
+    """
     if not (
         (iterations is not None and iterations < 0 and epochs is None)
         or (iterations is None and epochs == 1)
