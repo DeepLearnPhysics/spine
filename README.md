@@ -222,6 +222,13 @@ spine --config config/uresnet/uresnet_train.yaml --source /path/to/data.h5
 python src/spine/bin/cli.py --config config/uresnet/uresnet_train.yaml --source /path/to/data.h5
 ```
 
+Use `--include` to apply additional YAML files in order before command-line
+overrides. For example, to run a shared configuration on data with reduced output:
+
+```bash
+spine -c full_chain.yaml --include data.yaml --include lite.yaml
+```
+
 ### Python API
 
 Basic example:
