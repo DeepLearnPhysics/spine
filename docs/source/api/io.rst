@@ -325,6 +325,45 @@ transaction heartbeat, protecting both their pending data and shards being
 moved into publication. This command is recovery maintenance, not a required
 step in a successful production pipeline.
 
+To build a cache on four GPUs in one node, use the usual cache writer and
+set the following options in your inference configuration.
+
+.. code-block:: yaml
+
+   base:
+     world_size: 4
+     iterations: -1
+
+SPINE divides the eligible entries into contiguous ranges that differ by
+at most one entry. For example, five files of 1,000 entries each give four
+workers 1,250 entries apiece. Even a single input file can use all four GPUs.
+Workers run independent inference without padding or DDP synchronization.
+If there are fewer entries than GPUs, unused ranks exit early. As usual,
+``batch_size`` is global and ``minibatch_size`` is per GPU.
+
+When a rank boundary falls inside a source file, workers write private
+fragments under the repository's ``pending`` directory. After the workers
+finish, the launcher appends the fragments in entry order and publishes one
+shard per source. Only files crossing rank boundaries require this extra
+I/O. At most three files need consolidation on four GPUs. If every boundary
+already falls between sources, workers publish their shards directly.
+
+Use one complete pass with an ordered loader. Leave shuffling, custom
+samplers and ``drop_last`` disabled. Use ``entry_filter`` for exclusions
+instead of slicing by entry index. Mixed inputs follow the primary reader’s
+selection. Cache-only inputs use the selected cache entries.
+
+For a standalone launch, SPINE registers the publication and verifies that
+the stage is complete after all workers finish. Leave ``parallel`` unset.
+For scheduler arrays, each task can use multiple GPUs on its own disjoint
+file list. Keep the publication ID and expected source count global across
+tasks. Each task balances entries within its own file list.
+
+Externally launched ranks (with ``RANK`` set) require the same pre-registered
+parallel writer configuration. They have no shared SPINE launcher to merge
+fragments, so they distribute whole files round-robin. To split a single
+file, start one SPINE process on the node and let it spawn the workers.
+
 Scheduler arrays may build one repository without a final HDF5 merge by
 setting ``parallel: true`` on every cache writer. Each task publishes a
 disjoint set of source shards under the manifest lock. The first stage grows

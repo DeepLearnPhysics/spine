@@ -251,8 +251,12 @@ class Driver:
         # Normalize the seed configuration
         self.normalize_seed_config(base, io)
 
-        # Rebuild global configuration dictionary
-        self.cfg = {"base": base, "io": io}
+        # A pending transaction belongs only to the current launch. Never
+        # persist its identifier as part of a reusable input configuration.
+        self.cfg = {
+            "base": base,
+            "io": {k: v for k, v in io.items() if k != "_cache_plan"},
+        }
         if geo is not None:
             self.cfg["geo"] = geo
         if model is not None:
@@ -867,19 +871,19 @@ class Driver:
         if self.log_dir and not os.path.exists(self.log_dir):
             make_shared_directory(self.log_dir, parents=True, exist_ok=True)
 
-        # Determine the log name, initialize it
+        # Each worker needs its own log, even for model-free caching.
+        distributed = getattr(
+            self, "distributed", getattr(self.model, "distributed", False)
+        )
+        suffix = "" if not distributed else f"_proc{self.rank}"
         if self.builder is not None or self.model is None:
             # If running the driver more than a model, give a generic name
-            log_name = "spine_log.csv"
+            log_name = f"spine{suffix}_log.csv"
         else:
             # If running the driver within a training/validation process
             # (model only), follow a specific pattern of log names.
             start_iteration = self.model.start_iteration
             prefix = "train" if self.model.train else "inference"
-            distributed = getattr(
-                self, "distributed", getattr(self.model, "distributed", False)
-            )
-            suffix = "" if not distributed else f"_proc{self.rank}"
             log_name = f"{prefix}{suffix}_log-{start_iteration:07d}.csv"
 
         # If requested, prefix the log name with the input file name

@@ -4,6 +4,8 @@
 
 ### Added
 
+- Balance cache inference across GPUs by eligible entry count, even for one
+  input file. SPINE consolidates split files before publication (#195).
 - Group gradient diagnostics automatically by parameter or module depth and
   select which metrics to log. The relative naming and depth grouping come
   from Muhammad Bilal Azam's (@mbilalazam) GrapPA shower study in #193.

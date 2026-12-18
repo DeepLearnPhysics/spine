@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import warnings
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from typing import Any
 
 from spine.config.factory import parse_module_config, resolve_module_provider
@@ -12,6 +13,7 @@ from spine.geo import GeoManager
 from spine.utils.conditional import TORCH_AVAILABLE
 from spine.utils.stopwatch import StopwatchManager
 
+from .cache.partition import is_cache_writer, partition_cache, validate_cache_pass
 from .factories import dataset_factory, loader_factory, reader_factory, writer_factory
 from .unwrap import Unwrapper
 
@@ -87,6 +89,7 @@ class IOManager:
         iterations: int | None = None,
         epochs: float | None = None,
         split_output: bool = False,
+        _cache_plan: dict | None = None,
     ) -> None:
         """Initialize the I/O manager.
 
@@ -127,6 +130,8 @@ class IOManager:
             Number of epochs to process.
         split_output : bool, default False
             If ``True``, derive one output prefix per input file.
+        _cache_plan : dict, optional
+            Internal source lengths and pending launch generation for local ranks.
 
         Raises
         ------
@@ -148,6 +153,29 @@ class IOManager:
             raise ValueError(
                 "Must specify either `iterations` or `epochs` parameters, not both."
             )
+
+        fragment = None
+        if distributed and is_cache_writer(writer):
+            if rank is None or not 0 <= rank < world_size:
+                raise ValueError("Distributed caching requires a valid rank.")
+            validate_cache_pass(loader, iterations, epochs)
+
+            # Preserve the global batch-size convention, but never apply an
+            # event-level distributed sampler to a rank's private entry window.
+            loader, dataset, reader = deepcopy((loader, dataset, reader))
+            data = (
+                loader["dataset"]
+                if loader is not None
+                else (dataset if dataset is not None else reader)
+            )
+            counts = (_cache_plan or {}).get("counts")
+            generation = (_cache_plan or {}).get("generation")
+            partition_cache(
+                data, writer, rank, world_size, counts, direct=reader is not None
+            )
+            if generation is not None:
+                fragment = (generation, rank)
+            distributed = False
 
         # Initialize attributes to default values before calling setup methods.
         self.watch = StopwatchManager()
@@ -199,6 +227,8 @@ class IOManager:
 
         # Initialize the writer, if configured.
         self._initialize_writer(writer, split_output=split_output, unwrap=unwrap)
+        if fragment is not None:
+            self.writer.stage_fragment(*fragment)
 
     def _initialize_loader(
         self,
@@ -400,6 +430,8 @@ class IOManager:
         # A cache writer with no explicit destination extends its input
         # repository by publishing a new immutable stage generation.
         writer_cfg = dict(writer)
+        if is_cache_writer(writer_cfg) and "config" in writer_cfg:
+            writer_cfg = {"provider": "cache", **writer_cfg["config"]}
         cache_reader = self._get_cache_reader()
         if (
             resolve_module_provider(writer_cfg, warn_deprecated=False) == "cache"

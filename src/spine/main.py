@@ -7,11 +7,19 @@ runs the configured training, inference or analysis workflow.
 """
 
 import os
+from contextlib import nullcontext
 from typing import Optional, Tuple
 
 from .config import normalize_config
 from .control import RunControl
 from .driver import Driver
+from .geo import GeoManager
+from .io.cache.partition import (
+    IdleCacheRank,
+    begin_cache_launch,
+    is_cache_writer,
+    validate_cache_pass,
+)
 from .logging import configure_rank_logging, logger
 from .utils.conditional import TORCH_AVAILABLE, torch
 from .utils.torch.devices import set_visible_devices
@@ -58,17 +66,31 @@ def run(cfg: dict) -> None:
 
     else:
         # Single-node multi-GPU: launch processes using multiprocessing.spawn
+        launch = nullcontext()
+        if "train" not in cfg and is_cache_writer(cfg.get("io", {}).get("writer")):
+            base = cfg["base"]
+            validate_cache_pass(
+                cfg["io"].get("loader"), base.get("iterations"), base.get("epochs")
+            )
+            # Planning constructs the primary reader. Some parsers require
+            # geometry even before the first event is loaded.
+            if cfg.get("geo") is not None:
+                GeoManager.initialize_or_get(**cfg["geo"])
+            launch = begin_cache_launch(
+                cfg["io"], world_size, base.get("dtype", "float32")
+            )
         launcher_control = RunControl() if "train" in cfg else None
         if launcher_control is not None:
             # Keep the local launcher alive if it is signaled independently.
             # Worker ranks still synchronize their own stop requests.
             launcher_control.install()
         try:
-            torch.multiprocessing.spawn(
-                run_single,
-                args=(cfg, distributed, world_size, torch_sharing),
-                nprocs=world_size,
-            )
+            with launch:
+                torch.multiprocessing.spawn(
+                    run_single,
+                    args=(cfg, distributed, world_size, torch_sharing),
+                    nprocs=world_size,
+                )
         finally:
             if launcher_control is not None:
                 launcher_control.restore()
@@ -124,6 +146,13 @@ def run_single(
             "PyTorch ecosystem manually."
         )
 
+    if distributed and is_cache_writer(cfg.get("io", {}).get("writer")):
+        if train:
+            raise ValueError("Distributed cache writing requires inference mode.")
+        # Whole sources have unequal lengths. No worker may wait for another
+        # rank during forward passes or when finishing its last batch.
+        cfg["base"]["ddp"] = False
+
     if train and distributed and not cfg["base"].get("ddp", True):
         raise ValueError("Distributed training requires `base.ddp: true`.")
 
@@ -157,7 +186,11 @@ def run_single(
             else:
                 set_process_device(rank)
 
-        driver = Driver(cfg, rank)
+        try:
+            driver = Driver(cfg, rank)
+        except IdleCacheRank:
+            logger.info("Cache rank %s has no assigned sources.", rank)
+            return
         if run_control is not None:
             driver.run_control = run_control
         if train:

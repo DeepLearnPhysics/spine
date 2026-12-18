@@ -191,6 +191,7 @@ Io modules
    spine.io.manager
    spine.io.cache.manifest
    spine.io.cache.maintenance
+   spine.io.cache.partition
    spine.io.cache.repository
    spine.io.cache.transaction
    spine.io.parse.hdf5.utils
