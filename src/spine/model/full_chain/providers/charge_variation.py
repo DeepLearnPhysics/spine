@@ -81,7 +81,7 @@ class ChargeVariationStage(ChainStage):
         data = points.data_q.to_numpy()
         sources = None if points.sources is None else points.sources.to_numpy()
         meta = state.require("meta")
-        if not len(meta) or data.batch_size % len(meta):
+        if len(meta) == 0 or data.batch_size % len(meta):
             raise ValueError("Metadata must evenly cover the charge batch.")
         repeat = data.batch_size // len(meta)
         run_info = state.get("run_info")
@@ -94,7 +94,7 @@ class ChargeVariationStage(ChainStage):
             image = meta[event_id]
             if not np.allclose(image.size, image.size[0]):
                 raise ValueError("Local charge variation requires cubic voxels.")
-            if not len(values[i]):
+            if len(values[i]) == 0:
                 continue
             source = None if sources is None else sources[i]
             run_id = None if run_info is None else run_info[event_id].run
@@ -131,7 +131,22 @@ class ChargeVariationStage(ChainStage):
 def build_charge_variation_stage(
     name: str, config: dict[str, Any], _owner: Any
 ) -> ChainStage:
-    """Build a charge variation without adding trainable modules."""
+    """Build a charge variation without adding trainable modules.
+
+    Parameters
+    ----------
+    name : str
+        Stage name.
+    config : dict
+        Auxiliary calibration and charge response settings.
+    _owner : object
+        Unused full-chain module owner.
+
+    Returns
+    -------
+    ChainStage
+        Configured charge variation stage.
+    """
     return ChargeVariationStage(name, **config)
 
 

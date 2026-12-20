@@ -1,12 +1,9 @@
 """Integration tests for the pre-segmentation charge variation."""
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 import torch
 
-from spine.config import load_config
 from spine.constants import GHOST_SHP, PROT_PID
 from spine.data import ClusterLabelBatch, Meta, TensorBatch, TensorData
 from spine.geo import GeoManager
@@ -60,32 +57,24 @@ def inputs(monkeypatch):
     )
 
 
-def test_sbnd_modifier(inputs, tmp_path):
-    """Load the documented modifier and run through downstream calibration."""
-    modifier = (
-        Path(__file__).resolve().parents[3]
-        / "config/full_chain/mod_sbnd_recombination.yaml"
-    )
-    base = tmp_path / "base.yaml"
-    base.write_text("""
-__meta__: {kind: fragment}
-model:
-  network_input: {data: data, sources: sources}
-  modules:
-    chain:
-      stages:
-        - name: deghosting
-          provider: deghost
-          config: {mode: label}
-        - name: calibration
-          config:
-            mode: apply
-            calibration:
-              gain: {gain: 2.0}
-""")
-    cfg = load_config(f"include: [{base}, {modifier}]")
-    stages = cfg["model"]["modules"]["chain"]["stages"]
-    assert [s["name"] for s in stages] == ["deghosting", "vary_charge", "calibration"]
+def test_proton_recombination_before_calibration(inputs):
+    """Vary proton charge after deghosting and calibrate the varied values."""
+    stages = [
+        dict(name="deghost", config={"mode": "label"}),
+        dict(
+            name="charge_variation",
+            config=dict(
+                use_labels=True,
+                calibration={"gain": {"gain": 50.0}},
+                nominal={"model": "mbox_ell", "efield": 0.5, "mbox_beta": 0.2},
+                proton={"recombination": {"mbox_beta": 0.21}},
+            ),
+        ),
+        dict(
+            name="calibration",
+            config=dict(mode="apply", calibration={"gain": {"gain": 2.0}}),
+        ),
+    ]
     result = FullChain(chain={"stages": stages})(**inputs)
     charge = result["data_adapt"].values.tensor
     assert torch.all(charge[:2] < 300.0)

@@ -299,22 +299,6 @@ at once—for example, semantic predictions and fragments—without any change t
 
 ## Local charge variations before segmentation
 
-For SBND MC, add [the example modifier](mod_sbnd_recombination.yaml) after the
-collection-only 260501 inference bundle. With SPINE_CONFIG_PATH pointing to
-the spine-prod config directory, a bundle in the SPINE repository root can use
-
-```yaml
-include:
-  - infer/sbnd/full_chain_co_260501.yaml
-  - config/full_chain/mod_sbnd_recombination.yaml
-```
-
-The example increases the ellipsoidal Modified Box beta at 90 degrees by
-1% for truth protons only. This is an example setting for testing. Check
-the gain, lifetime, drift speed and nominal recombination against the MC
-production before choosing systematic parameters. To test identity set
-`proton.recombination` to `{}` in the stage config.
-
 Place the optional `charge_variation` provider immediately after deghosting
 and hit charge rescaling, before any nominal calibration or segmentation.
 It requires `meta` in the model inputs. Supply `sources` for TPC assignment
@@ -340,9 +324,10 @@ charge or density, and invalid recombination inversions keep their charge.
 
 Each of `default` and `proton` accepts one of the following options.
 
-- `recombination: {mbox_beta: 0.20604}` overrides parameters of the
+- `recombination: {mbox_beta: 0.21}` overrides parameters of the
   `nominal` model. SPINE inverts the nominal response and takes the ratio
   of varied to nominal charge at the same energy loss and drift angle.
+  Use `recombination: {}` for an identity check.
   Supported models are `birks`, `mbox` and `mbox_ell`.
 - `response_func: "1 + 0.01 * (x > 80000)"` evaluates a multiplicative
   NumExpr function of local charge density in electrons/cm.
