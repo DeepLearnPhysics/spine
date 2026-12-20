@@ -4,6 +4,9 @@
 
 ### Added
 
+- Configure UResNet input and output normalization independently with
+  `input_norm` and `output_norm`. Both default to the existing architecture.
+
 - Balance cache inference across GPUs by eligible entry count, even for one
   input file. SPINE consolidates split files before publication (#195).
 - Group gradient diagnostics automatically by parameter or module depth and

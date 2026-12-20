@@ -7,6 +7,26 @@ from typing import Any
 from spine.config.factory import Config
 
 
+def shared_cnn_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Extract shared CNN settings from a UResNet backbone configuration.
+
+    Parameters
+    ----------
+    cfg : dict
+        Backbone configuration, including optional UResNet-specific settings.
+
+    Returns
+    -------
+    dict
+        Parameters accepted by :func:`setup_cnn_configuration`.
+    """
+    return {
+        key: value
+        for key, value in cfg.items()
+        if key not in ("lattice", "input_norm", "output_norm")
+    }
+
+
 def setup_cnn_configuration(
     self: Any,
     reps: int,
