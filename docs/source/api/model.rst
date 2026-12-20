@@ -156,6 +156,37 @@ must contain letters, numbers and underscores and must match at least one
 trainable parameter, allowing misspelled or stale selections to fail during
 model construction rather than silently producing empty diagnostics.
 
+UResNet boundary normalization
+------------------------------
+
+The following UResNet configuration fragment gives the input projection
+its own BatchNorm momentum and uses the internal normalization settings
+for the output::
+
+   uresnet:
+     norm_layer:
+       provider: batch_norm
+       momentum: 0.01
+     input_norm:
+       provider: batch_norm
+       momentum: 0.1
+     output_norm: true
+
+Each option accepts a provider name, a provider mapping, or ``true`` to
+create an independent layer from ``norm_layer``. Omit either option or set
+it to ``false`` or ``null`` to keep the corresponding legacy behavior.
+Use the same settings for training and inference with a given checkpoint.
+
+* ``input_norm`` normalizes the initial convolution output before the first
+  residual split. Both branches receive the normalized features. The first
+  update skips its usual first normalization and retains its activation.
+  This can help when large input charges dominate the shortcut.
+* ``output_norm`` normalizes the last decoder feature plane. This can
+  stabilize the scale of bilinear Graph-SPICE edge scores. The UResNet
+  segmentation head skips its own normalization when this option is enabled,
+  preserving a single normalization before the activation. The deepest
+  encoder tensor and intermediate decoder planes are unchanged by this option.
+
 Sparse CNN lattice phase
 ------------------------
 

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Configure UResNet input and output normalization independently with
+  `input_norm` and `output_norm`. Both default to the existing architecture.
+
 ### Fixed
 - Route utility-script progress bars and filter scan progress to stdout and load a valid producer when
   updating LArCV run IDs, rather than treating the event index as a producer ID.

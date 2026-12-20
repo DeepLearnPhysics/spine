@@ -8,15 +8,17 @@ Contains the following components:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, TypedDict
 
 import torch
 
+from spine.config.factory import Config
 from spine.model import sparse
 
 from .act_norm import act_factory, norm_factory
 from .blocks import ResNetBlock
-from .configuration import setup_cnn_configuration
+from .configuration import setup_cnn_configuration, shared_cnn_config
 from .lattice import LatticePhase
 
 __all__ = [
@@ -26,6 +28,19 @@ __all__ = [
     "UResNetDecoder",
     "UResNet",
 ]
+
+
+def _boundary_norm(
+    option: Config | bool | None, default: Config, channels: int
+) -> torch.nn.Module | None:
+    """Resolve an optional normalization without sharing layer state."""
+    if option is None or option is False:
+        return None
+    if option is True:
+        option = default
+    if not isinstance(option, (str, Mapping)):
+        raise TypeError("Expected a normalization provider, boolean or null.")
+    return norm_factory(option, channels)
 
 
 class EncoderOutput(TypedDict):
@@ -74,16 +89,12 @@ class UResNetEncoder(sparse.Network):
             Shared CNN configuration accepted by
             :func:`setup_cnn_configuration`.
         """
-        # Lattice phase is an execution option, not an architectural parameter
-        # shared with the convolution blocks.
-        cfg = dict(cfg)
-        lattice = cfg.pop("lattice", None)
-
         # Initialize the parent class
         super().__init__(cfg.get("data_dim", 3))
 
         # Process the configuration
-        setup_cnn_configuration(self, **cfg)
+        setup_cnn_configuration(self, **shared_cnn_config(cfg))
+        lattice = cfg.get("lattice")
         self.lattice = (
             None
             if lattice is None
@@ -104,12 +115,18 @@ class UResNetEncoder(sparse.Network):
             bias=self.allow_bias,
         )
 
+        # Normalize both branches at the first split, keeping the activation
+        # on the residual update alone.
+        self.input_norm = _boundary_norm(
+            cfg.get("input_norm"), self.norm_cfg, self.num_filters
+        )
+
         # Initialize encoder
         encoding_convolutions = []
         encoding_blocks = []
         for level, num_features in enumerate(self.num_planes):
             blocks = []
-            for _ in range(self.reps):
+            for repetition in range(self.reps):
                 blocks.append(
                     ResNetBlock(
                         num_features,
@@ -118,6 +135,11 @@ class UResNetEncoder(sparse.Network):
                         activation=self.act_cfg,
                         normalization=self.norm_cfg,
                         bias=self.allow_bias,
+                        input_normalized=(
+                            level == 0
+                            and repetition == 0
+                            and self.input_norm is not None
+                        ),
                     )
                 )
             encoding_blocks.append(torch.nn.Sequential(*blocks))
@@ -160,6 +182,8 @@ class UResNetEncoder(sparse.Network):
             x = self.lattice(x)
 
         x = self.input_layer(x)
+        if self.input_norm is not None:
+            x = self.input_norm(x)
         encoder_tensors = [x]
         for block, downsample in zip(
             self.encoding_block, self.encoding_conv, strict=True
@@ -188,15 +212,17 @@ class UResNetDecoder(sparse.Network):
             Shared CNN configuration accepted by
             :func:`setup_cnn_configuration`.
         """
-        # The paired encoder exclusively owns lattice-phase randomization.
-        cfg = dict(cfg)
-        cfg.pop("lattice", None)
-
         # Initialize the parent class
         super().__init__(cfg.get("data_dim", 3))
 
         # Process the configuration
-        setup_cnn_configuration(self, **cfg)
+        setup_cnn_configuration(self, **shared_cnn_config(cfg))
+
+        self.output_norm = _boundary_norm(
+            cfg.get("output_norm"), self.norm_cfg, self.num_filters
+        )
+        if self.output_norm is not None and self.depth < 2:
+            raise ValueError("`output_norm` requires at least one decoder level.")
 
         # Initialize decoder
         decoding_blocks = []
@@ -272,6 +298,9 @@ class UResNetDecoder(sparse.Network):
             x = block(x)
             decoder_tensors.append(x)
 
+        if self.output_norm is not None:
+            decoder_tensors[-1] = self.output_norm(decoder_tensors[-1])
+
         return decoder_tensors
 
 
@@ -282,6 +311,11 @@ class UResNet(sparse.Network):
     :class:`UResNetDecoder`. Unlike a task-specific segmentation model, it
     returns sparse intermediate representations without applying an output
     classifier.
+
+    Set ``input_norm`` to normalize the stem before the first shortcut
+    or ``output_norm`` to normalize the last decoder plane. Each accepts
+    a normalization provider or ``True`` to use ``norm_layer`` settings.
+    Omitted, ``None`` and ``False`` preserve the original architecture.
     """
 
     def __init__(self, cfg: dict[str, Any]) -> None:
@@ -293,22 +327,14 @@ class UResNet(sparse.Network):
             Shared CNN configuration accepted by
             :func:`setup_cnn_configuration`.
         """
-        # The encoder owns the optional lattice operation; the outer backbone
-        # and decoder consume only ordinary architectural configuration.
-        cfg = dict(cfg)
-        lattice = cfg.pop("lattice", None)
-
         # Initialize the parent class
         super().__init__(cfg.get("data_dim", 3))
 
         # Process the configuration
-        setup_cnn_configuration(self, **cfg)
+        setup_cnn_configuration(self, **shared_cnn_config(cfg))
 
         # Initialize the encoder/decoder blocks of the UResNet model
-        encoder_cfg = dict(cfg)
-        if lattice is not None:
-            encoder_cfg["lattice"] = lattice
-        self.encoder = UResNetEncoder(encoder_cfg)
+        self.encoder = UResNetEncoder(cfg)
         self.decoder = UResNetDecoder(cfg)
 
     def forward(

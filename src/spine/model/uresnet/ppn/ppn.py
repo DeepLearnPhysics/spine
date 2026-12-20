@@ -17,7 +17,7 @@ from spine.data import ClusterLabelBatch, TensorBatch, TensorSchema
 from spine.model import sparse
 from spine.model.cnn.act_norm import act_factory, norm_factory
 from spine.model.cnn.blocks import ResNetBlock
-from spine.model.cnn.configuration import setup_cnn_configuration
+from spine.model.cnn.configuration import setup_cnn_configuration, shared_cnn_config
 from spine.model.common.loss_balancing import LossTerm
 from spine.model.common.weighting import get_class_weights
 from spine.utils.ppn import ppn_raw_schema
@@ -136,12 +136,8 @@ class PointProposalDecoder(sparse.Network, Generic[ProposalOutputT]):
             If no task is supplied, task names collide, or the backbone is too
             shallow for a proposal path.
         """
-        # Lattice phase belongs exclusively to the shared backbone encoder;
-        # proposal decoders operate on the feature pyramid it produces.
-        backbone = dict(backbone)
-        backbone.pop("lattice", None)
         super().__init__(backbone.get("data_dim", 3))
-        setup_cnn_configuration(self, **backbone)
+        setup_cnn_configuration(self, **shared_cnn_config(backbone))
         if self.depth < 2:
             raise ValueError(
                 "Point proposal decoding requires a UResNet depth of at least two."

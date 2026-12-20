@@ -55,9 +55,13 @@ class UResNetSegmentation(torch.nn.Module):
         # Initialize the model configuration
         self.process_model_config(**uresnet)
 
-        # Initialize the output layer
+        # An explicitly normalized decoder already supplies the head normalization.
         output_layers = [
-            norm_factory(self.backbone.norm_cfg, self.num_filters),
+            (
+                torch.nn.Identity()
+                if self.backbone.decoder.output_norm is not None
+                else norm_factory(self.backbone.norm_cfg, self.num_filters)
+            ),
             act_factory(self.backbone.act_cfg),
         ]
         self.output = torch.nn.Sequential(*output_layers)
