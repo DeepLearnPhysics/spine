@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import torch
 
-from spine.config.factory import Config, Registry, instantiate
+from spine.config.factory import Config, Registry, instantiate, resolve_module_provider
 
 __all__ = ["act_factory", "norm_factory"]
 
@@ -93,4 +93,6 @@ def norm_factory(cfg: Config, num_features: int | None = None) -> torch.nn.Modul
     torch.nn.Module
         Instantiated normalization layer.
     """
+    if resolve_module_provider(cfg, warn_deprecated=False) == "pixel_norm":
+        return instantiate(norm_dict(), cfg)
     return instantiate(norm_dict(), cfg, num_features=num_features)

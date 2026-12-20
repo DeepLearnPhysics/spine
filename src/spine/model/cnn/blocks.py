@@ -237,6 +237,7 @@ class ResNetBlock(sparse.Network):
         activation: Config = "relu",
         normalization: Config = "batch_norm",
         bias: bool = False,
+        input_normalized: bool = False,
     ) -> None:
         """Initialize the ResNet block.
 
@@ -258,6 +259,9 @@ class ResNetBlock(sparse.Network):
             normalization function configuration
         bias : bool, default False
             Whether to add a bias term to the kernel
+        input_normalized : bool, default False
+            Skip the first normalization when the caller already normalized
+            the input before the residual split.
 
         Raises
         ------
@@ -293,7 +297,11 @@ class ResNetBlock(sparse.Network):
             dimension=dimension,
             bias=bias,
         )
-        self.norm1 = norm_factory(normalization, in_features)
+        self.norm1 = (
+            torch.nn.Identity()
+            if input_normalized
+            else norm_factory(normalization, in_features)
+        )
         self.act_fn1 = act_factory(activation)
 
         self.conv2 = sparse.Convolution(
