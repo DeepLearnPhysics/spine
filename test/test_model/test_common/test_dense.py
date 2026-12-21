@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from spine.data import TensorBatch
+from spine.model.common.act_norm import norm_factory
 from spine.model.common.evidential import EvidentialModel
 from spine.model.common.factories import final_factory, metric_fn_factory
 from spine.model.common.final import FinalEvidential, FinalLinear, FinalMLP
@@ -119,3 +120,47 @@ def test_common_output_factories_resolve_public_components():
 
     assert isinstance(head, FinalLinear)
     assert isinstance(metric, torch.nn.Module)
+
+
+@pytest.mark.parametrize(
+    ("cfg", "expected"),
+    [
+        ("layer_norm", torch.nn.LayerNorm(4)),
+        ({"provider": "group_norm", "num_groups": 2}, torch.nn.GroupNorm(2, 4)),
+    ],
+)
+def test_dense_normalization_uses_feature_width(cfg, expected):
+    """Match native PyTorch normalization for a single dense row."""
+    x = torch.randn(1, 4)
+    torch.testing.assert_close(norm_factory(cfg, 4)(x), expected(x))
+
+
+def test_explicit_normalization_shape():
+    """A standalone normalization can provide its own width."""
+    layer = norm_factory({"provider": "layer_norm", "normalized_shape": 5})
+    assert layer.normalized_shape == (5,)
+
+
+def test_singleton_batch_norm_preserves_statistics_and_gradients():
+    """Singletons use the current buffers without toggling training mode."""
+    layer = norm_factory("batch_norm", 3)
+    native = torch.nn.BatchNorm1d(3)
+    x = torch.randn(5, 3)
+    torch.testing.assert_close(layer(x), native(x))
+    single = torch.randn(1, 3, requires_grad=True)
+    output = layer(single)
+    torch.testing.assert_close(output, native.eval()(single))
+    output.sum().backward()
+    assert layer.training
+    for tensor in (single, layer.weight, layer.bias):
+        assert tensor.grad is not None and torch.isfinite(tensor.grad).all()
+    torch.testing.assert_close(layer.state_dict(), native.state_dict())
+    native.load_state_dict(layer.state_dict())
+    torch.testing.assert_close(layer.eval()(single), native(single))
+
+
+def test_singleton_batch_norm_without_running_statistics():
+    """Do not invent statistics when tracking was explicitly disabled."""
+    layer = norm_factory({"provider": "batch_norm", "track_running_stats": False}, 3)
+    with pytest.raises(ValueError, match="more than 1 value"):
+        layer(torch.randn(1, 3))

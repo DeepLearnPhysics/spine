@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import torch
 
-from spine.config.factory import Config, Registry, instantiate
+from spine.config.factory import Config, Registry, instantiate, resolve_module_provider
 
 __all__ = ["act_factory", "norm_factory"]
 
@@ -36,6 +36,34 @@ def act_dict() -> Registry:
     return activations
 
 
+class _DenseBatchNorm(torch.nn.BatchNorm1d):
+    """Use running statistics for a lone feature row during training.
+
+    A graph can have a single node or edge even in a multi-event batch.
+    Keep the affine transform differentiable without updating the running
+    moments or batch counter from that singleton.
+    """
+
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        """Normalize dense features, preserving native behavior without buffers."""
+        if (
+            self.training
+            and self.track_running_stats
+            and input.ndim == 2
+            and input.shape[0] == 1
+        ):
+            return torch.nn.functional.batch_norm(
+                input,
+                self.running_mean,
+                self.running_var,
+                self.weight,
+                self.bias,
+                training=False,
+                eps=self.eps,
+            )
+        return super().forward(input)
+
+
 def norm_dict() -> Registry:
     """Build the registry of supported dense normalization layers.
 
@@ -47,7 +75,7 @@ def norm_dict() -> Registry:
 
     normalizations = {
         "none": torch.nn.Identity,
-        "batch_norm": torch.nn.BatchNorm1d,
+        "batch_norm": _DenseBatchNorm,
         "instance_norm": torch.nn.InstanceNorm1d,
         "group_norm": torch.nn.GroupNorm,
         "layer_norm": torch.nn.LayerNorm,
@@ -87,4 +115,12 @@ def norm_factory(cfg: Config, num_features: int | None = None) -> torch.nn.Modul
     torch.nn.Module
         Instantiated normalization layer.
     """
-    return instantiate(norm_dict(), cfg, num_features=num_features)
+    if num_features is None:
+        return instantiate(norm_dict(), cfg)
+
+    provider = resolve_module_provider(cfg, warn_deprecated=False)
+    width_key = {
+        "layer_norm": "normalized_shape",
+        "group_norm": "num_channels",
+    }.get(provider, "num_features")
+    return instantiate(norm_dict(), cfg, **{width_key: num_features})
