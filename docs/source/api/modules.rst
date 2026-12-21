@@ -171,6 +171,7 @@ Io modules
    spine.io.augment.base
    spine.io.augment.calibration
    spine.io.augment.crop
+   spine.io.augment.diffusion
    spine.io.augment.flip
    spine.io.augment.jitter
    spine.io.augment.manager
@@ -271,6 +272,7 @@ Model modules
    spine.model.full_chain.providers.aggregation
    spine.model.full_chain.providers.calibration
    spine.model.full_chain.providers.deghost
+   spine.model.full_chain.providers.diffusion
    spine.model.full_chain.providers.fragmentation
    spine.model.full_chain.providers.image
    spine.model.full_chain.providers.materialization

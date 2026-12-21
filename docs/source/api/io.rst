@@ -436,12 +436,41 @@ configuration.  Their class pages list the available transformation options.
    augment.AugmentManager
    augment.CalibrationAugment
    augment.CropAugment
+   augment.DiffusionAugment
    augment.FlipAugment
    augment.JitterAugment
    augment.MaskAugment
    augment.ResponseAugment
    augment.RotateAugment
    augment.TranslateAugment
+
+Spatial diffusion spreads the charge of a single-channel voxel image.
+For example, sample one additional Gaussian width per event between
+zero and 0.1 cm with twice as much spread along y and z::
+
+   augment:
+     diffusion:
+       data_key: data
+       sigma: 0.0
+       sigma_max: [0.1, 0.2, 0.2]
+       truncate: 3.0
+       threshold: 1.0
+       p: 0.5
+
+Omit ``sigma_max`` for a fixed scalar or three-axis width in cm. Use
+unique voxel coordinates and nonnegative floating-point charge. The
+optional threshold applies in input units after charge redistribution.
+Without a threshold the kernel conserves charge. Set ``expand: false``
+to restrict redistribution to occupied voxels.
+
+The augmenter updates ``sources``, ``seg_label``, ``clust_label``,
+``energy_label`` and ``charge_label`` when present. For compact clusters,
+the particle with the largest summed charge contribution wins. Without
+particle information the cluster ID is used, or the strongest single donor
+when no cluster labels are supplied. Point annotations and other products
+stay unchanged. Apply this to a reduced charge image, before any jitter
+that could introduce repeated coordinates. Raw multi-plane hit tables
+require deghosting and rescaling first.
 
 Calibration-aware response variation keeps the nominal detector description
 separate from the distributions sampled during training.  For example, this

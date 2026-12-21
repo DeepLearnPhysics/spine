@@ -50,6 +50,7 @@ Implementation modules
 
    constant
    database
+   diffusion
    field
    function
    gain
