@@ -236,3 +236,33 @@ def test_meta_edge_output_derives_counts_without_input_features():
     output = model(nodes, edges, None, None, batch)
 
     assert output["edge_features"].counts.tolist() == [1, 1]
+
+
+@pytest.mark.parametrize("nodes, edges", [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2)])
+def test_sparse_graph_batch_norm_training(nodes, edges):
+    """Exercise input and hidden normalization on sparse graph batches."""
+    mlp = dict(MLP_CONFIG, normalization="batch_norm")
+    model = MetaLayerGNN(
+        node_feats=3,
+        edge_feats=2,
+        global_feats=0,
+        edge_layer={"provider": "mlp", "mlp": mlp},
+        node_layer={"provider": "mlp", "message_mlp": mlp, "aggr_mlp": mlp},
+        node_pred=True,
+        edge_pred=True,
+        global_pred=False,
+        num_mp=2,
+    )
+    output = model(
+        TensorBatch(torch.randn(nodes, 3), counts=[nodes]),
+        torch.tensor([[0, 1], [1, 0]])[:, :edges],
+        TensorBatch(torch.randn(edges, 2), counts=[edges]),
+        None,
+        torch.zeros(nodes, dtype=torch.long),
+    )
+    x = output["node_features"].torch_tensor()
+    e = output["edge_features"].torch_tensor()
+    assert x.shape == (nodes, 4)
+    assert e.shape == (edges, 4)
+    assert torch.isfinite(x).all() and torch.isfinite(e).all()
+    (x.sum() + e.sum()).backward()
