@@ -150,3 +150,23 @@ def test_missing_optional_metadata(corpus, monkeypatch, tmp_path):
     with h5py.File(path, "w"):
         pass
     assert PIMMReader._read_metadata(str(path))["pixel_geometry"] is None
+
+
+def test_hit_file_selection(corpus, tmp_path):
+    """Select one task at a time without accidentally reading the full split."""
+    hits = sorted(Path(corpus).glob("jaxtpc_pixel/*/*/hits/*.h5"))
+    manifest = tmp_path / "sources.txt"
+    manifest.write_text(str(hits[1]) + "\n")
+    for selection in ({"file_list": str(manifest)}, {"file_keys": [str(hits[1])]}):
+        reader = PIMMReader(data_root=corpus, **selection)
+        assert list(map(Path, reader.file_paths)) == hits[1:]
+        assert len(reader) == 2
+        assert reader[0]["file_index"] == 0
+        reader.close()
+
+    with pytest.raises(ValueError, match="not both"):
+        PIMMReader(data_root=corpus, tasks="wrong", file_list=str(manifest))
+    with pytest.raises(ValueError, match="distinct"):
+        PIMMReader(data_root=corpus, file_keys=[str(hits[0])] * 2)
+    with pytest.raises(ValueError, match="pixel hits"):
+        PIMMReader(data_root=corpus, file_keys=str(manifest))

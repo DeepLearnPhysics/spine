@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from importlib import import_module
+from pathlib import Path
 from typing import Any, ClassVar
 
 import h5py
@@ -35,6 +36,8 @@ class PIMMReader(ReaderBase):
         volume: int | None = None,
         on_sensor_only: bool = True,
         keys: Sequence[str] | None = None,
+        file_keys: str | list[str] | None = None,
+        file_list: str | None = None,
         **selection: Any,
     ) -> None:
         """Index paired detector-hit and label shards.
@@ -56,6 +59,10 @@ class PIMMReader(ReaderBase):
             sensor cells to PIMM. Disable only for contribution diagnostics.
         keys : sequence[str], optional
             Only ``pimm`` is supported: it is one aligned upstream event.
+        file_keys : str or list[str], optional
+            Hit shard paths or globs within the campaign, instead of tasks.
+        file_list : str, optional
+            Text file listing the hit shards assigned to this process.
         **selection : dict
             Standard ReaderBase entry selection. No run/subrun is invented.
         """
@@ -70,6 +77,21 @@ class PIMMReader(ReaderBase):
             raise ImportError(
                 "PIMM input requires the optional spine[pimm] extra."
             ) from err
+
+        selected = None
+        if file_keys is not None or file_list is not None:
+            if tasks != "*":
+                raise ValueError("Select PIMM inputs by tasks or hit files, not both.")
+            self.process_file_paths(file_keys=file_keys, file_list=file_list)
+            selected = [Path(p).resolve() for p in self.file_paths]
+            tasks = []
+            for path in selected:
+                folder = path.parent.parent.name
+                if path.parent.name != "hits" or not folder.startswith("jaxtpc_pixel_"):
+                    raise ValueError(f"Expected a PIMM pixel hits shard, got {path}.")
+                tasks.append(folder.removeprefix("jaxtpc_pixel_"))
+            if not tasks or len(set(tasks)) != len(tasks):
+                raise ValueError("Expected one hits shard per distinct PIMM task.")
 
         # Keep all ownership references, including LE; semantic losses decide
         # which classes to supervise. Never apply upstream transforms twice.
@@ -88,6 +110,13 @@ class PIMMReader(ReaderBase):
         )
         reader = self.dataset.hits_reader
         self.file_paths = list(reader.h5_files)
+        if selected is not None and selected != [
+            Path(p).resolve() for p in self.file_paths
+        ]:
+            self.close()
+            raise ValueError(
+                "Resolved PIMM files differ from the requested hit shards."
+            )
         counts = np.array([len(index) for index in reader.indices])
         self.num_entries = int(counts.sum())
         self.file_offsets = np.r_[0, np.cumsum(counts)[:-1]].astype(np.int64)
