@@ -460,7 +460,11 @@ zero and 0.1 cm with twice as much spread along y and z::
 Omit ``sigma_max`` for a fixed scalar or three-axis width in cm. Use
 unique voxel coordinates and nonnegative floating-point charge. The
 optional threshold applies in input units after charge redistribution.
-Without a threshold the kernel conserves charge. Set ``expand: false``
+Without a threshold the kernel conserves charge. With a threshold, set
+``normalize: true`` to rescale survivors to the input image charge total.
+This leaves the selected coordinates unchanged and requires some charge
+to survive if the input total was positive. The default is false.
+Set ``expand: false``
 to restrict redistribution to occupied voxels.
 
 The augmenter updates ``sources``, ``seg_label``, ``clust_label``,

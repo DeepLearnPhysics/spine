@@ -21,6 +21,7 @@ class GaussianDiffusion:
         truncate: float = 3.0,
         threshold: float | None = None,
         expand: bool = True,
+        normalize: bool = False,
     ) -> None:
         """Configure an additional spatial spread.
 
@@ -35,6 +36,9 @@ class GaussianDiffusion:
             Drop voxels below this charge after summing all contributions.
         expand : bool, default True
             Allow previously unoccupied destinations.
+        normalize : bool, default False
+            Rescale all surviving voxels together to restore the input
+            charge of this image after thresholding.
         """
         self.sigma = np.broadcast_to(np.asarray(sigma, dtype=float), (3,))
         if not np.all(np.isfinite(self.sigma) & (self.sigma >= 0)):
@@ -46,6 +50,7 @@ class GaussianDiffusion:
         self.truncate = truncate
         self.threshold = threshold
         self.expand = expand
+        self.normalize = normalize
 
     def _kernel(self, size, count):
         # Integrate each axis over voxel faces, including partial end bins.
@@ -85,7 +90,13 @@ class GaussianDiffusion:
         np.ndarray
             Resulting charge per destination.
         scipy.sparse.csr_matrix
-            Fractions of each input voxel reaching each retained destination.
+            Transfer weights including any post-threshold normalization.
+
+        Raises
+        ------
+        ValueError
+            If normalization is requested but thresholding removes all
+            charge from a nonempty signal.
         """
         count = np.asarray(meta.count, dtype=np.int64)
         size = np.asarray(meta.size, dtype=float)
@@ -163,6 +174,19 @@ class GaussianDiffusion:
         if self.threshold is not None:
             keep = values >= self.threshold
             dest, values, matrix = dest[keep], values[keep], matrix[keep]
+            if self.normalize and not np.all(keep):
+                total = q.sum()
+                if total > 0:
+                    retained = values.sum()
+                    if retained == 0:
+                        raise ValueError(
+                            "Cannot normalize diffusion after removing all charge. "
+                            "Lower the threshold."
+                        )
+                    # Preserve the threshold decision and keep the provenance
+                    # map and transported labels consistent with the charge.
+                    matrix.data *= total / retained
+                    values = matrix @ q
         return dest, values, matrix
 
 

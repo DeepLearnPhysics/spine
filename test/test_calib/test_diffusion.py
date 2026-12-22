@@ -96,3 +96,27 @@ def test_invalid_inputs(grid):
     grid.size[0] = 0
     with pytest.raises(ValueError, match="grid"):
         kernel([[1, 2, 3]], [1], grid)
+
+
+def test_normalize_after_threshold(grid):
+    """Only rescale surviving sites, including their transport weights."""
+    coords = np.array([[3, 4, 4], [5, 4, 4]])
+    q = np.array([3.0, 7.0])
+    opts = dict(sigma=[1, 0, 0], threshold=1.0)
+    dest, raw, _ = GaussianDiffusion(**opts)(coords, q, grid)
+    xyz, values, matrix = GaussianDiffusion(**opts, normalize=True)(coords, q, grid)
+    assert 0 < raw.sum() < q.sum()
+    np.testing.assert_array_equal(xyz, dest)
+    np.testing.assert_allclose(values, raw * q.sum() / raw.sum())
+    np.testing.assert_allclose(matrix @ q, values)
+    assert values.sum() == pytest.approx(q.sum())
+
+
+def test_normalization_empty_and_identity(grid):
+    kernel = GaussianDiffusion(0, threshold=2, normalize=True)
+    coords = [[0, 0, 0]]
+    with pytest.raises(ValueError, match="Lower the threshold"):
+        kernel(coords, [1], grid)
+    assert kernel(coords, [0], grid)[1].size == 0
+    assert kernel(np.empty((0, 3)), [], grid)[1].size == 0
+    np.testing.assert_array_equal(kernel(coords, [2], grid)[1], [2])

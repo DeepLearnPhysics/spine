@@ -118,3 +118,14 @@ def test_invalid_products():
     data["data"].features = np.ones(3, dtype=int)
     with pytest.raises(ValueError, match="floating-point"):
         augment(data)
+
+
+def test_normalize_sampled_width(monkeypatch):
+    monkeypatch.setattr(np.random, "random", lambda: 0.5)
+    out = AugmentManager(
+        diffusion=dict(sigma=0, sigma_max=1, threshold=0.5, normalize=True)
+    )(event())
+    q = out["data"].features
+    assert q.sum() == pytest.approx(11.0)
+    np.testing.assert_allclose(out["clust_label"].values, q)
+    np.testing.assert_allclose(out["energy_label"].features[:, 0], 2 * q)

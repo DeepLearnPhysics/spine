@@ -91,3 +91,33 @@ def test_mapping_across_events_without_labels():
         )
     with pytest.raises(ValueError, match="Metadata"):
         chain(data=data, meta=[], orig_index=original)
+
+
+def test_normalize_per_image():
+    """Different threshold losses in a batch must not couple the events."""
+    from spine.data import IndexBatch
+
+    meta = Meta(
+        lower=np.zeros(3), upper=np.full(3, 5.0), count=np.full(3, 5), size=np.ones(3)
+    )
+    coords = torch.tensor([[1.0, 2.0, 2.0], [3.0, 2.0, 2.0]])
+    data = TensorBatch.from_data_list(
+        [TensorData(torch.tensor(q), coords=coords) for q in ([1.0, 9.0], [3.0, 7.0])]
+    )
+    original = IndexBatch(torch.arange(4), spans=[2, 2], counts=[2, 2])
+    chain = FullChain(
+        chain={
+            "stages": [
+                dict(
+                    name="diffusion",
+                    config=dict(sigma=0.0, threshold=2.0, normalize=True),
+                )
+            ]
+        }
+    )
+    result = chain(data=data, meta=[meta, meta], orig_index=original)
+    assert result["data_adapt"].counts.tolist() == [1, 2]
+    torch.testing.assert_close(
+        result["data_adapt"].values.tensor, torch.tensor([10.0, 3.0, 7.0])
+    )
+    assert result["diffusion_map"][0][0, 2].item() == pytest.approx(10 / 9)
