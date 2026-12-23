@@ -337,16 +337,28 @@ def test_particle_children_and_missing_parent_fields(raw):
     assert result[1].parent_track_id == -1
 
 
-@pytest.mark.parametrize("size", [0, 1, 4096, 20000])
-def test_hash_voxel_ids_match_numpy(size):
-    """Hash grouping preserves sorted IDs and source mapping, including collisions."""
-    from spine.io.parse.pimm.base import _unique_voxel_ids
+@pytest.mark.parametrize("plane", [-1, 1.5, 999])
+def test_bad_plane(raw, plane):
+    """Reject invalid geometry lookups before reading outside the plane table."""
+    hits = raw["pimm"]["image"]
+    hits["plane_id"] = np.full(len(hits["coord"]), plane)
+    with pytest.raises(ValueError, match="plane index"):
+        PIMMTensorParser("float32")(raw)
 
-    rng = np.random.default_rng(42)
-    ids = rng.integers(0, max(1, size // 8), size=size, dtype=np.int64)
+
+@pytest.mark.parametrize("size", [0, 1, 4096, 20000])
+def test_voxel_key_limits(size):
+    """Keep distinct packed keys, sorted corners and earliest ties on collisions."""
+    parser = PIMMTensorParser("float32", voxel_size_mm=1)
+    cells = np.zeros((size, 3))
     if size:
-        ids[-1] = np.iinfo(np.int64).max
-    expected, inverse = np.unique(ids, return_inverse=True)
-    actual, mapped = _unique_voxel_ids(ids)
-    np.testing.assert_array_equal(actual, expected)
-    np.testing.assert_array_equal(mapped, inverse.reshape(-1))
+        cells[0] = (1 << 20) - 1
+        cells[-1] = -(1 << 20)
+    result = parser._voxelize(cells, np.ones(size), np.full(size, -1))
+    unique, first, counts = np.unique(
+        cells, axis=0, return_index=True, return_counts=True
+    )
+    np.testing.assert_array_equal(result["winner"], first)
+    np.testing.assert_array_equal(result["energy"], counts)
+    if size:
+        np.testing.assert_array_equal(result["coords"], unique - unique.min(axis=0))

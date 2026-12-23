@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from math import prod
 from typing import Any
 
-import numba as nb
 import numpy as np
-from numba.typed import Dict
 
 from spine.constants import PDG_TO_PID
 from spine.data import Meta
 
 from ..base import ParserBase
+from .voxel import group, project
 
 
 def _shape(code: int | np.ndarray) -> np.ndarray:
@@ -29,44 +27,6 @@ def _shape(code: int | np.ndarray) -> np.ndarray:
         SPINE class indexes with the same shape as the input.
     """
     return np.array([-1, 0, 1, 3, 2, 4, -1])[np.clip(code, 0, 6)]
-
-
-@nb.njit(cache=True)
-def _unique_voxel_ids(ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Group duplicate-heavy voxel IDs, sorting only the distinct cells.
-
-    Parameters
-    ----------
-    ids : np.ndarray
-        One-dimensional int64 voxel IDs.
-
-    Returns
-    -------
-    np.ndarray
-        Unique IDs in ascending order.
-    np.ndarray
-        Index into the unique array for each original contribution.
-    """
-    lookup = Dict.empty(key_type=nb.int64, value_type=nb.int64)
-    unique = np.empty(len(ids), dtype=np.int64)
-    inverse = np.empty(len(ids), dtype=np.int64)
-    count = 0
-    for i in range(len(ids)):
-        key = ids[i]
-        slot = lookup.get(key, -1)
-        if slot == -1:
-            slot = count
-            lookup[key] = slot
-            unique[slot] = key
-            count += 1
-        inverse[i] = slot
-    order = np.argsort(unique[:count])
-    remap = np.empty(count, dtype=np.int64)
-    for i in range(count):
-        remap[order[i]] = i
-    for i in range(len(ids)):
-        inverse[i] = remap[inverse[i]]
-    return unique[:count][order], inverse
 
 
 class PIMMParserBase(ParserBase):
@@ -190,35 +150,46 @@ class PIMMParserBase(ParserBase):
             Sparse coordinates, summed charge, winning rows and cm metadata.
         """
         size = np.asarray(self.size)
-        cells = np.floor((points - self.origin) / size).astype(np.int64)
+        origin = np.asarray(self.origin)
+        if points.shape != (len(values), 3) or len(semantic) != len(points):
+            raise ValueError("PIMM hit and label row counts differ.")
+        if len(points):
+            # Real events have many hits per occupied voxel. Grow only when
+            # needed, keeping the table a power of two for masked probing.
+            capacity = 1 << max(5, (len(points) // 8).bit_length())
+            try:
+                result = group(points, values, semantic, origin, size, capacity)
+                while result is None:
+                    capacity *= 2
+                    result = group(points, values, semantic, origin, size, capacity)
+            except OverflowError:
+                result = None
+        else:
+            result = None
+        if result is None:
+            # Empty images and grids too wide for a packed key.
+            result = self._group_wide(points, values, semantic, origin, size)
+        coords, energy, winner, lower_cell, count = result
+        lower = (origin + lower_cell * size) / 10.0
+        return {
+            "coords": coords,
+            "energy": energy,
+            "winner": winner,
+            "meta": Meta(
+                lower=lower,
+                upper=lower + count * size / 10.0,
+                size=size / 10.0,
+                count=count,
+            ),
+        }
+
+    @staticmethod
+    def _group_wide(points, values, semantic, origin, size):
+        """Reduce arbitrary three-column voxel indices without packing."""
+        cells = np.floor((points - origin) / size).astype(np.int64)
         lower_cell = cells.min(axis=0) if len(points) else np.zeros(3, dtype=np.int64)
         relative = cells - lower_cell
-        # A mixed-radix ID preserves lexicographic (x, y, z) ordering without
-        # NumPy's expensive structured-record sort for unique(..., axis=0).
-        # Use Python integers for the extent check, before any int64 multiply.
-        extents = (
-            tuple(
-                int(hi) - int(lo) + 1 for hi, lo in zip(cells.max(axis=0), lower_cell)
-            )
-            if len(points)
-            else ()
-        )
-        if extents and prod(extents) <= np.iinfo(np.int64).max:
-            _, ny, nz = extents
-            ids = (relative[:, 0] * ny + relative[:, 1]) * nz + relative[:, 2]
-            # Avoid JIT startup for tiny events; full detector images have many
-            # contributions per cell, so hashing avoids sorting millions of IDs.
-            if len(ids) >= 4096:
-                unique, inverse = _unique_voxel_ids(ids)
-            else:
-                unique, inverse = np.unique(ids, return_inverse=True)
-            xy, z = np.divmod(unique, nz)
-            x, y = np.divmod(xy, ny)
-            coords = np.column_stack((x, y, z))
-        else:
-            # Empty images and unusually wide sparse grids retain the general
-            # path rather than risking collisions through integer overflow.
-            coords, inverse = np.unique(relative, axis=0, return_inverse=True)
+        coords, inverse = np.unique(relative, axis=0, return_inverse=True)
         inverse = inverse.reshape(-1)
         ranks = np.full(len(points), 5)
         for rank, shape in enumerate((1, 0, 3, 2, 4)):
@@ -232,19 +203,8 @@ class PIMMParserBase(ParserBase):
             ranks += np.arange(len(points))
             np.minimum.at(winner, inverse, ranks)
             winner %= len(points)
-        lower = (np.asarray(self.origin) + lower_cell * size) / 10.0
         count = coords.max(axis=0) + 1 if len(points) else np.ones(3, dtype=np.int64)
-        return {
-            "coords": coords,
-            "energy": np.bincount(inverse, weights=values),
-            "winner": winner,
-            "meta": Meta(
-                lower=lower,
-                upper=lower + count * size / 10.0,
-                size=size / 10.0,
-                count=count,
-            ),
-        }
+        return coords, np.bincount(inverse, weights=values), winner, lower_cell, count
 
     @staticmethod
     def _coordinates(hits: dict, metadata: dict) -> np.ndarray:
@@ -272,21 +232,26 @@ class PIMMParserBase(ParserBase):
         if metadata.get("hit_energy") != "charge":
             raise ValueError("PIMM tensor input requires hit_energy=charge.")
         coordinates = np.asarray(hits["coord"], dtype=float)
-        positions = np.empty_like(coordinates)
-        for plane_id, plane in enumerate(hits["planes"]):
-            volume = int(plane.split("_")[1])
-            g = geometry[volume]
-            mask = np.asarray(hits["plane_id"]).reshape(-1) == plane_id
-            py, pz, ticks = coordinates[mask].T
-            positions[mask, 0] = (
-                g["x_anode_mm"]
-                - g["drift_direction"]
-                * (ticks - g["reference_tick"])
-                * g["mm_per_tick"]
-            )
-            positions[mask, 1] = g["y_min_mm"] + (py + 0.5) * g["pitch_mm"]
-            positions[mask, 2] = g["z_min_mm"] + (pz + 0.5) * g["pitch_mm"]
-        return positions
+        planes = np.asarray(hits["plane_id"]).reshape(-1)
+        if coordinates.shape != (len(planes), 3):
+            raise ValueError("Invalid PIMM coordinate or plane array shape.")
+        if planes.size and not np.issubdtype(planes.dtype, np.integer):
+            if not np.all(np.isfinite(planes) & (planes == np.floor(planes))):
+                raise ValueError("Invalid plane index")
+        keys = (
+            "x_anode_mm",
+            "drift_direction",
+            "reference_tick",
+            "mm_per_tick",
+            "y_min_mm",
+            "z_min_mm",
+            "pitch_mm",
+        )
+        table = np.empty((len(hits["planes"]), len(keys)), dtype=float)
+        for i, plane in enumerate(hits["planes"]):
+            volume = geometry[int(plane.split("_")[1])]
+            table[i] = [volume[key] for key in keys]
+        return project(coordinates, planes, table)
 
     @staticmethod
     def _particle_labels(event: dict, interactions: dict) -> dict[str, np.ndarray]:
