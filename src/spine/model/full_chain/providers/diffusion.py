@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 
 from spine.calib.diffusion import GaussianDiffusion, diffuse_event
+from spine.calib.selection import VariationSelection
 from spine.data import ClusterLabelBatch, TensorBatch, TensorData
 
 from ..point import PointBatch
@@ -21,17 +22,23 @@ class DiffusionStage(ChainStage):
     provides = frozenset({"point_data"})
     replaces = provides | optional
 
-    def __init__(self, name: str, **config: Any) -> None:
+    def __init__(self, name: str, selection: str = "all", **config: Any) -> None:
         """Configure the diffusion stage.
 
         Parameters
         ----------
         name : str
             Stage name.
+        selection : str, default "all"
+            Select "all", "truth" or "unassigned" input voxels using original
+            particle associations.
         **config : dict
             GaussianDiffusion parameters.
         """
         super().__init__(name)
+        self.selection = VariationSelection(selection)
+        if self.selection is not VariationSelection.ALL:
+            self.requires = self.requires.union({"clust_label"})
         self.kernel = GaussianDiffusion(**config)
 
     def forward(self, state: ChainState) -> StageResult:
@@ -85,7 +92,12 @@ class DiffusionStage(ChainStage):
             # for a site formed from several original voxels.
             image = TensorData(data.values[i], coords=data.coords[i])
             event, matrix = diffuse_event(
-                self.kernel, meta[i // repeat], image, module_id=i % repeat, **labels
+                self.kernel,
+                meta[i // repeat],
+                image,
+                module_id=i % repeat,
+                selection=self.selection,
+                **labels,
             )
             events.append(event)
             edges = matrix.tocoo()

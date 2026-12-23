@@ -467,6 +467,12 @@ to survive if the input total was positive. The default is false.
 Set ``expand: false``
 to restrict redistribution to occupied voxels.
 
+Set ``selection: truth`` to diffuse only voxels with an original particle
+association or ``selection: unassigned`` for the complement. Both require
+``clust_label`` with particle information. Only selected contributions are
+thresholded and normalized. Other contributions stay in place and may receive
+diffused charge. The default ``all`` includes every input voxel.
+
 The augmenter updates ``sources``, ``seg_label``, ``clust_label``,
 ``energy_label`` and ``charge_label`` when present. For compact clusters,
 the particle with the largest summed charge contribution wins. Without

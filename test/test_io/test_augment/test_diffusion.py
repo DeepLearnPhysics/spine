@@ -129,3 +129,25 @@ def test_normalize_sampled_width(monkeypatch):
     assert q.sum() == pytest.approx(11.0)
     np.testing.assert_allclose(out["clust_label"].values, q)
     np.testing.assert_allclose(out["energy_label"].features[:, 0], 2 * q)
+
+
+def test_truth_selection_with_reordered_labels():
+    """Unassigned input retains its own charge even at a mixed destination."""
+    data = event()
+    data["clust_label"].data[0, -1] = -1
+    data["data"].features[2] = 0.01
+    out = AugmentManager(
+        diffusion=dict(selection="truth", sigma=0.5, threshold=0.7, normalize=True)
+    )(data)
+    image = out["data"]
+    assert len(image) == 3
+    assert image.features[
+        (image.coords == [2, 1, 2]).all(axis=1)
+    ].item() == pytest.approx(0.01)
+    assert image.features.sum() == pytest.approx(6.01)
+    with pytest.raises(ValueError, match="particle information"):
+        AugmentManager(diffusion=dict(selection="truth", sigma=0.5))(
+            {"data": image, "meta": data["meta"]}
+        )
+    with pytest.raises(ValueError, match="VariationSelection"):
+        AugmentManager(diffusion=dict(selection="unknown", sigma=0.5))

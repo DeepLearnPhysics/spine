@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 
 from spine.calib import CalibrationManager
+from spine.calib.selection import VariationSelection
 from spine.calib.variation import ChargeVariation
 
 from ..label import ClusterLabelAdapter
@@ -27,6 +28,7 @@ class ChargeVariationStage(ChainStage):
         name: str,
         calibration: dict[str, Any],
         use_labels: bool = False,
+        selection: str = "all",
         **variation: Any,
     ) -> None:
         """Build the auxiliary charge calibration and local response.
@@ -39,10 +41,16 @@ class ChargeVariationStage(ChainStage):
             Corrections taking the input charge to electrons for estimation.
         use_labels : bool, default False
             Restrict neighborhoods using deghosting-only truth adaptation.
+        selection : str, default "all"
+            Select "all", "truth" or "unassigned" input voxels using original
+            particle associations.
         **variation : dict
             Options for :class:`spine.calib.variation.ChargeVariation`.
         """
         super().__init__(name)
+        self.selection = VariationSelection(selection)
+        if self.selection is not VariationSelection.ALL:
+            self.requires = self.requires.union({"clust_label"})
         self.calibrator = CalibrationManager(**calibration)
         modules = list(self.calibrator.module_names.values())
         if (
@@ -66,6 +74,9 @@ class ChargeVariationStage(ChainStage):
             raise ValueError(
                 "Place charge_variation after deghosting and before calibration."
             )
+        original = None
+        if self.selection is not VariationSelection.ALL:
+            original = state.require("clust_label").to_numpy()
         labels = None
         if self.adapter is not None:
             labels = self.adapter(
@@ -107,6 +118,9 @@ class ChargeVariationStage(ChainStage):
                 if source is not None
                 else geo.get_closest_tpc(xyz)
             )
+            selected = self.selection.mask(
+                coords[i], None if original is None else original[i], image
+            )
             event_labels = None if labels is None else labels[i]
             start = data.edges[i]
             for tpc in np.unique(chambers):
@@ -122,6 +136,7 @@ class ChargeVariationStage(ChainStage):
                         else event_labels.particle_indexes[index]
                     ),
                     None if event_labels is None else event_labels.pids[index],
+                    selected=None if selected is None else selected[index],
                 )
                 varied[start + index] *= scale
 

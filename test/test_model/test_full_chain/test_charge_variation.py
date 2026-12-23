@@ -170,3 +170,54 @@ def test_residual_ghost_inherits_proton_response(inputs):
         varied.data.values.tensor, torch.tensor([330.0, 330.0, 300.0])
     )
     assert state.require("clust_label").data.counts.tolist() == [4]
+
+
+@pytest.mark.parametrize(
+    "selection,expected",
+    [("truth", [330.0, 300.0, 300.0]), ("unassigned", [300.0, 330.0, 300.0])],
+)
+@pytest.mark.parametrize("use_labels", [False, True])
+def test_selection_precedes_label_propagation(inputs, selection, expected, use_labels):
+    """The retained ghost can inherit proton PID but never original ownership."""
+    state = ChainState(**inputs)
+    state.products["point_data"] = state.require("point_data").select(
+        torch.tensor([False, True, True, False, True])
+    )
+    response = {"proton" if use_labels else "default": {"scale": 1.1}}
+    stage = ChargeVariationStage(
+        "vary",
+        {"gain_applied": True},
+        selection=selection,
+        use_labels=use_labels,
+        **response,
+    )
+    varied = stage(state).products["point_data"]
+    torch.testing.assert_close(varied.data.values.tensor, torch.tensor(expected))
+
+
+def test_selected_variations_then_nominal_calibration(inputs):
+    """Both variations see original labels while nominal calibration applies to all."""
+    inputs["clust_label"].data.tensor[3, -1] = -1
+    stages = [
+        dict(name="deghost", config={"mode": "label"}),
+        dict(
+            name="charge_variation",
+            config=dict(
+                selection="truth",
+                calibration={"gain_applied": True},
+                default={"scale": 2.0},
+            ),
+        ),
+        dict(
+            name="diffusion",
+            config=dict(selection="truth", sigma=0.0, threshold=500.0, normalize=True),
+        ),
+        dict(
+            name="calibration",
+            config=dict(mode="apply", calibration={"gain": {"gain": 3.0}}),
+        ),
+    ]
+    result = FullChain(chain=dict(stages=stages))(**inputs)
+    charge = torch.tensor([600.0, 600.0, 600.0, 300.0])
+    torch.testing.assert_close(result["data_adapt"].values.tensor, charge)
+    torch.testing.assert_close(result["data_calib"].values.tensor, charge * 3)

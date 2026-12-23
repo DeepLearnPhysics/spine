@@ -297,6 +297,49 @@ as `package.module:PROVIDER_SPEC`. A provider may publish several capabilities
 at once—for example, semantic predictions and fragments—without any change to
 `FullChain`.
 
+## Selecting voxels for detector variations
+
+Set `selection` inside the `charge_variation` or `diffusion` stage config.
+The same option is available under `augment.diffusion`.
+
+| Selection | Input voxels eligible for the variation |
+| --- | --- |
+| `all` (default) | All input voxels |
+| `truth` | Voxels matching a nonnegative particle index in the original compact cluster labels |
+| `unassigned` | Voxels without such a match, including retained truth ghosts |
+
+Both restricted modes require `clust_label` with particle information.
+They use voxel coordinates before any label propagation. On overlays, a
+truth association is only a proxy for simulated origin. A mixed input voxel
+is treated as a whole because it carries a single reconstructed charge.
+
+For example, to vary truth-associated charge and then broaden it, insert
+these stages after deghosting and hit rescaling, before nominal calibration.
+This example assumes the input charge is already in electrons.
+
+```yaml
+- name: charge_variation
+  config:
+    selection: truth
+    use_labels: false
+    calibration: {gain_applied: true}
+    default: {scale: 1.01}
+- name: diffusion
+  config:
+    selection: truth
+    sigma: 0.07
+```
+
+Selection limits which charges change. The dQ/dx estimator still sees the
+full neighborhood and `use_labels` controls its particle preference. A
+proton override still requires `use_labels: true` and `seg_label`.
+
+Diffusion keeps each excluded contribution at its original location with
+unit weight. Only selected charge is diffused, thresholded and optionally
+normalized. A background site can gain charge from a selected neighbor.
+The combined charge determines the output and all contributions participate
+in label assignment. Nominal calibration still covers the full image.
+
 ## Local charge variations before segmentation
 
 Place the optional `charge_variation` provider immediately after deghosting
