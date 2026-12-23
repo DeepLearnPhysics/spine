@@ -7,6 +7,7 @@ from spine.data import Meta, TensorData
 
 from .calibration import CalibrationAugment
 from .crop import CropAugment
+from .diffusion import DiffusionAugment
 from .flip import FlipAugment
 from .jitter import JitterAugment
 from .mask import MaskAugment
@@ -24,6 +25,7 @@ class AugmentManager:
         "mask": MaskAugment,
         "response": ResponseAugment,
         "crop": CropAugment,
+        "diffusion": DiffusionAugment,
         "jitter": JitterAugment,
         "flip": FlipAugment,
         "rotate": RotateAugment,

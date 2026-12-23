@@ -3,6 +3,7 @@
 from .base import AugmentBase
 from .calibration import CalibrationAugment
 from .crop import CropAugment
+from .diffusion import DiffusionAugment
 from .flip import FlipAugment
 from .jitter import JitterAugment
 from .manager import AugmentManager
@@ -19,6 +20,7 @@ __all__ = [
     "AugmentBase",
     "CalibrationAugment",
     "CropAugment",
+    "DiffusionAugment",
     "FlipAugment",
     "JitterAugment",
     "MaskAugment",

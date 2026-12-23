@@ -337,3 +337,64 @@ Without a proton block, the default applies to all particle types. A proton
 block requires labels and replaces the default for proton-labeled voxels.
 Other voxels, including unknown PID, use the default. Omitting the default
 leaves those voxels unchanged. Omit the stage to disable the variation.
+
+## Spatial diffusion as a detector variation
+
+Insert the following stage after deghosting and hit-charge rescaling, before
+calibration and segmentation. Include `meta` in the network inputs and pass
+`sources` when available. The numbers below are illustrative.
+
+```yaml
+- name: diffusion
+  config:
+    sigma: [0.1, 0.2, 0.2]
+    truncate: 3.0
+    threshold: 1.0
+    normalize: false
+    expand: true
+```
+
+The same kernel is available during training through the dataset's
+`augment.diffusion` configuration. Use the full-chain stage for inference
+on reconstructed charge. The stage consumes the first charge feature and
+produces a charge-only image. Wire-hit associations and deghosting outputs
+remain on the original image.
+
+- `sigma` is the **additional** Gaussian standard deviation in cm, scalar or
+  in image x, y, z order. The axes do not rotate with the drift field. Set a
+  component to zero to disable it. For independent Gaussian broadening from
+  width `a` to `b`, use `sqrt(b**2 - a**2)` for `b >= a`.
+- Each source is centered on its voxel. The kernel integrates the Gaussian
+  over each receiving voxel out to `truncate` standard deviations per axis.
+  There is no spread along axes where this support stays inside one voxel.
+  With `expand: false`, only occupied sites receive charge.
+- Charge is normalized per input after clipping to the image and detector
+  partitions. Initialized geometry restricts transfers to the same nearest
+  TPC. When source IDs are supplied, a new site's largest kernel weight
+  determines its source, with ties going to the first donor. Without either
+  geometry or sources the image is treated as one volume.
+- `threshold` removes sites below the specified input charge after summing
+  contributions. Omit it for charge conservation. Check occupancy and
+  charge loss when choosing a threshold. A wider kernel can substantially
+  increase memory use and inference time.
+- Set `normalize: true` to multiply all surviving charges by the input total
+  divided by the retained total. This runs once per image (per module for
+  split images), after the cut. It preserves the selected coordinates and
+  total input charge. Individual tracks, local dQ/dx and calibrated energy
+  can still change. If the cut removes all positive charge, normalization
+  raises an error. Empty images remain valid.
+
+The optional `seg_label`, `clust_label` and `energy_label` inputs are
+transported for downstream stages. Original inputs remain available.
+Outputs with the suffix `_diffused` hold the corresponding transported
+truth before semantic adaptation. The strongest contributing particle
+determines each site's label, using its strongest donor for the semantic
+class. These labels describe the transformation, not independent truth.
+
+The stage replaces the one-to-one `orig_index` mapping with `diffusion_map`.
+Each event contains rows of (destination row, original input row, transfer
+weight). The weights include any normalization and can exceed one.
+For ghost-aware matching against original
+truth, use coordinate matching (`use_orig_index: false` with metadata), or
+match on adapted truth. Consumers that assume a simple row selection need
+to account for the new voxel domain.
