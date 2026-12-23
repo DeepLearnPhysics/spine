@@ -58,3 +58,4 @@ Implementation modules
    response
    smearing
    transparency
+   variation

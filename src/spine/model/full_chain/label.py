@@ -30,7 +30,12 @@ __all__ = ["ClusterLabelAdapter"]
 
 
 class ClusterLabelAdapter:
-    """Adapts the cluster labels to account for the predicted semantics.
+    """Adapt cluster labels to predicted deghosting or semantic predictions.
+
+    Without semantic predictions, ``orig_index`` selects the retained voxels.
+    Only retained truth non-ghosts with valid cluster IDs may seed propagation
+    into retained truth ghosts. This mode preserves the original instance IDs
+    and skips semantic compatibility checks and instance splitting.
 
     Points wrongly predicted get the cluster label of the closest touching
     compatible cluster, if there is one. Points that are predicted as ghosts
@@ -111,7 +116,7 @@ class ClusterLabelAdapter:
         self,
         clust_label: ClusterLabelBatch,
         seg_label: TensorBatch,
-        seg_pred: TensorBatch,
+        seg_pred: TensorBatch | None = None,
         orig_index: IndexBatch | None = None,
     ) -> ClusterLabelBatch:
         """Adapt cluster labels through the callable interface.
@@ -125,8 +130,9 @@ class ClusterLabelAdapter:
             Structured cluster labels for the input batch.
         seg_label : TensorBatch
             Semantic labels in the original voxel ordering.
-        seg_pred : TensorBatch
+        seg_pred : TensorBatch, optional
             Semantic predictions before or after predicted deghosting.
+            Omit for deghosting-only adaptation with ``orig_index``.
         orig_index : IndexBatch, optional
             Original indexes retained by predicted deghosting.
 
@@ -141,7 +147,7 @@ class ClusterLabelAdapter:
         self,
         clust_label: ClusterLabelBatch,
         seg_label: TensorBatch,
-        seg_pred: TensorBatch,
+        seg_pred: TensorBatch | None = None,
         orig_index: IndexBatch | None = None,
     ) -> ClusterLabelBatch:
         """Adapt cluster labels for one batch.
@@ -152,8 +158,9 @@ class ClusterLabelAdapter:
             Structured cluster labels for the input batch
         seg_label : TensorBatch
             (M, 5) Segmentation label tensor
-        seg_pred : TensorBatch
-            (M/N_deghost) Segmentation predictions for each voxel
+        seg_pred : TensorBatch, optional
+            Segmentation predictions for each voxel. Omit for deghosting-only
+            adaptation with ``orig_index``.
         orig_index : IndexBatch, optional
             (N_deghost) Index of the deghosted voxels in the original input
             voxel ordering. This is used to map current predictions back into
@@ -164,6 +171,11 @@ class ClusterLabelAdapter:
         ClusterLabelBatch
             Adapted structured cluster labels
         """
+        if seg_pred is None and orig_index is None:
+            raise ValueError(
+                "Deghosting without semantic predictions requires orig_index."
+            )
+
         # Set the data type/device based on the compact association tensor.
         ref_tensor = clust_label.tensor
         self.torch = TORCH_AVAILABLE and isinstance(ref_tensor, torch.Tensor)
@@ -180,7 +192,7 @@ class ClusterLabelAdapter:
                 self._process(
                     clust_label[batch_id],
                     seg_label.event(batch_id),
-                    seg_pred[batch_id],
+                    seg_pred[batch_id] if seg_pred is not None else None,
                     orig_index_b,
                 )
             )
@@ -193,7 +205,7 @@ class ClusterLabelAdapter:
         self,
         clust_label: ClusterLabelData,
         seg_label: TensorData,
-        seg_pred: ArrayLike,
+        seg_pred: ArrayLike | None,
         orig_index: ArrayLike | None = None,
     ) -> TensorData:
         """Adapt the cluster labels for one event.
@@ -204,7 +216,7 @@ class ClusterLabelAdapter:
             Structured cluster labels for one event.
         seg_label : TensorData
             Semantic labels for one event.
-        seg_pred : Union[np.ndarray, torch.Tensor]
+        seg_pred : Union[np.ndarray, torch.Tensor], optional
             (M/N_deghost) Segmentation predictions for each voxel
         orig_index : Union[np.ndarray, torch.Tensor], optional
             (N_deghost) Index of the deghosted voxels in the original input
@@ -222,20 +234,38 @@ class ClusterLabelAdapter:
         if empty_result is not None:
             return empty_result
 
-        # Restore predictions to the original voxel domain before adapting truth.
-        seg_pred = self._expand_prediction(seg_pred, coords, orig_index)
         true_deghost = self._to_long(seg_label.values) < GHOST_SHP
         self._validate_alignment(clust_label, seg_label, true_deghost)
 
-        # Seed compatible truth rows, then repair semantic disagreements.
+        if seg_pred is not None:
+            seg_pred = self._expand_prediction(seg_pred, coords, orig_index)
         new_features = self._initialize_features(clust_label, seg_label, seg_pred)
+        cluster_col = schema.feature_fields["cluster"][0]
+        if seg_pred is None:
+            assert orig_index is not None
+            # Select before propagation so removed truth rows cannot seed a match.
+            coords = coords[orig_index]
+            features = new_features[orig_index]
+            retained_truth = true_deghost[orig_index]
+            sources = retained_truth & (features[:, cluster_col] >= 0)
+            targets = self._where(~retained_truth)[0]
+            self._assign_sources(
+                coords,
+                features,
+                targets,
+                coords[sources],
+                features[sources],
+                cluster_col,
+            )
+            return TensorData(features, coords=coords, schema=schema)
+
+        # Repair semantic disagreements before selecting the surviving rows.
         self._adapt_mismatches(clust_label, seg_label, seg_pred, new_features)
 
-        # Deghost only after adaptation, then split disconnected instances.
+        # Split disconnected instances only when predicted shapes are available.
         coords, new_features, shapes = self._select_output(
             coords, new_features, seg_pred, orig_index
         )
-        cluster_col = schema.feature_fields["cluster"][0]
         self._break_instances(coords, new_features, shapes, cluster_col)
 
         return TensorData(new_features, coords=coords, schema=schema)
@@ -367,7 +397,7 @@ class ClusterLabelAdapter:
         self,
         clust_label: ClusterLabelData,
         seg_label: TensorData,
-        seg_pred: ArrayLike,
+        seg_pred: ArrayLike | None,
     ) -> ArrayLike:
         """Initialize adapted features and retain compatible truth rows.
 
@@ -377,7 +407,7 @@ class ClusterLabelAdapter:
             Compact labels for true non-ghost voxels.
         seg_label : TensorData
             Semantic labels in the original voxel ordering.
-        seg_pred : np.ndarray or torch.Tensor
+        seg_pred : np.ndarray or torch.Tensor, optional
             Semantic predictions aligned with ``seg_label``.
 
         Returns
@@ -388,8 +418,6 @@ class ClusterLabelAdapter:
         # Identify the true non-ghost rows and their semantic disagreements.
         seg_truth = self._to_long(seg_label.values)
         true_deghost = seg_truth < GHOST_SHP
-        compatible = self._compatibility_matrix()
-        mismatch = ~compatible[(seg_pred, seg_truth)]
 
         # Start from an invalid canvas so ghosts and unresolved rows stay -1.
         new_features = -self._ones(
@@ -398,7 +426,10 @@ class ClusterLabelAdapter:
 
         # Copy aligned truth features, then invalidate semantic disagreements.
         new_features[true_deghost] = clust_label.features
-        new_features[true_deghost & mismatch] = -self._ones(1)
+        if seg_pred is not None:
+            compatible = self._compatibility_matrix()
+            mismatch = ~compatible[(seg_pred, seg_truth)]
+            new_features[true_deghost & mismatch] = -self._ones(1)
         return new_features
 
     def _compatibility_matrix(self) -> ArrayLike:
@@ -493,16 +524,32 @@ class ClusterLabelAdapter:
         source_mask = state.compatible[shape][state.seg_truth[state.true_deghost]]
         source_coords = self._coordinates(state.clust_label)[source_mask]
         source_features = state.clust_label.features[source_mask]
-        if len(source_coords) == 0:
+        self._assign_sources(
+            state.coords,
+            state.new_features,
+            bad_index,
+            source_coords,
+            source_features,
+            state.cluster_col,
+        )
+
+    def _assign_sources(
+        self,
+        coords: ArrayLike,
+        features: ArrayLike,
+        targets: ArrayLike,
+        source_coords: ArrayLike,
+        source_features: ArrayLike,
+        cluster_col: int,
+    ) -> None:
+        """Copy unambiguous source labels into the selected target rows."""
+        if len(targets) == 0 or len(source_coords) == 0:
             return
 
-        # Tied geodesic fronts deliberately retain an invalid target.
         query_index, source_index = self._match_sources(
-            state.coords[bad_index],
-            source_coords,
-            source_features[:, state.cluster_col],
+            coords[targets], source_coords, source_features[:, cluster_col]
         )
-        state.new_features[bad_index[query_index]] = source_features[source_index]
+        features[targets[query_index]] = source_features[source_index]
 
     def _match_sources(
         self,
