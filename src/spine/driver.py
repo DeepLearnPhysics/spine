@@ -44,6 +44,7 @@ from .utils.conditional import TORCH_AVAILABLE, torch
 from .utils.file import make_shared_directory
 from .utils.stopwatch import StopwatchManager
 from .utils.torch import runtime
+from .utils.torch.cache import CUDACachePolicy
 from .utils.torch.devices import set_visible_devices
 
 __all__ = ["Driver"]
@@ -84,6 +85,8 @@ class Driver:
         ana:
           <Analysis scripts>
     """
+
+    cuda_cache: CUDACachePolicy | None = None
 
     # Base-configuration keys forwarded into :meth:`initialize_base`.
     DRIVER_BASE_KEYS: frozenset[str]
@@ -408,6 +411,7 @@ class Driver:
         split_output: bool = False,
         tensorboard: bool | Mapping[str, Any] | None = None,
         graceful_stop_file: str | None = None,
+        cuda_cache: Mapping[str, Any] | None = None,
     ) -> None:
         """Initialize the driver state derived from the ``base`` block.
 
@@ -459,6 +463,9 @@ class Driver:
             TensorBoard logging configuration. ``False`` or ``None`` disable
             TensorBoard logging, ``True`` uses default settings, and a mapping
             overrides defaults such as output directory and flush interval.
+        cuda_cache : mapping, optional
+            Local CUDA cache triggers (clear_step, clear_epoch, clear_threshold).
+            Omit to leave allocator behavior unchanged.
         graceful_stop_file : str, optional
             Marker file polled by the main rank at safe minibatch boundaries.
             Its presence requests validation, checkpointing and successful
@@ -480,6 +487,9 @@ class Driver:
 
         self.rank = rank
         self.world_size = world_size
+        self.cuda_cache = CUDACachePolicy.from_config(cuda_cache, world_size)
+        if self.cuda_cache is not None:
+            self.watch.initialize("cuda_cache")
         self.main_process = rank is None or rank == 0
 
         # Check on the distributed process
@@ -745,6 +755,7 @@ class Driver:
             csv_buffer_size=self.csv_buffer_size,
             log_step=self.log_step,
             log_ranks=self.log_ranks,
+            cuda_cache=self.cuda_cache,
         )
 
     def initialize_builder(self, build: Mapping[str, Any] | None = None) -> None:
@@ -1558,6 +1569,11 @@ class Driver:
 
         self.watch.start("iteration")
 
+        if self.cuda_cache is not None:
+            self._cache_cleared = self.cuda_cache.before_step(
+                self.watch, iteration, epoch, self.io.iter_per_epoch
+            )
+
         # 1. Load data
         data = self.io.load(entry, run, subrun, event)
 
@@ -1668,6 +1684,8 @@ class Driver:
         if self.log_manager is None:
             raise RuntimeError("The log manager must be initialized before logging.")
 
+        if self.cuda_cache is not None:
+            data = dict(data, cuda_cache_cleared=int(self._cache_cleared))
         log_row = self.log_manager.append(data, self.watch, iteration, epoch)
 
         if stdout:

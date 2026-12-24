@@ -20,6 +20,7 @@ from spine.utils.conditional import torch
 from spine.utils.file import make_shared_directory
 from spine.utils.stopwatch import StopwatchManager
 from spine.utils.torch import runtime
+from spine.utils.torch.cache import CUDACachePolicy
 
 from .manager import ModelManager
 
@@ -376,6 +377,7 @@ class ValidationManager:
         csv_buffer_size: int = 1,
         log_step: int = 1,
         log_ranks: bool = False,
+        cuda_cache: CUDACachePolicy | None = None,
     ) -> None:
         """Build a validation loader and optional validation policies.
 
@@ -419,6 +421,8 @@ class ValidationManager:
             Allow an existing validation log segment to be overwritten.
         csv_buffer_size : int, default 1
             Buffer size forwarded to the validation CSV logger.
+        cuda_cache : CUDACachePolicy, optional
+            Apply the driver cache policy with validation-local step numbers.
         log_ranks : bool, default False
             Print detailed per-rank stdout tables instead of compact distributed
             summaries. CSV logging is unchanged.
@@ -470,6 +474,7 @@ class ValidationManager:
         self.csv_buffer_size = csv_buffer_size
         self.log_step = log_step
         self.log_ranks = log_ranks
+        self.cuda_cache = cuda_cache
         self.main_process = rank is None or rank == 0
         assert self.io.loader is not None
         self.num_iterations = max(1, math.ceil(fraction * len(self.io.loader)))
@@ -846,6 +851,9 @@ class ValidationManager:
         )
         watch = StopwatchManager()
         watch.initialize(["iteration", "model"])
+        cache = getattr(self, "cuda_cache", None)
+        if cache is not None:
+            watch.initialize("cuda_cache")
         rank = getattr(self, "rank", None)
         main_process = getattr(self, "main_process", rank is None or rank == 0)
         log_step = getattr(self, "log_step", 1)
@@ -862,6 +870,8 @@ class ValidationManager:
                     raise ValidationInterrupted()
 
                 watch.start("iteration")
+                if cache is not None:
+                    cleared = cache.before_step(watch, val_iteration)
                 data = self.io.load()
                 watch.start("model")
                 result = self.model.evaluate(data, max(0, iteration))
@@ -872,6 +882,8 @@ class ValidationManager:
                 watch.stop("iteration")
 
                 if log_manager is not None:
+                    if cache is not None:
+                        data["cuda_cache_cleared"] = int(cleared)
                     log_row = log_manager.append(data, watch, val_iteration, epoch)
                     if ((val_iteration + 1) % log_step) == 0:
                         log_manager.log_stdout_summary(
