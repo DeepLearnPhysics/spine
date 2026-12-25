@@ -302,6 +302,10 @@ def test_opposite_drift_volumes(raw):
     positions = PIMMTensorParser._coordinates(hits, raw["pimm"]["metadata"])
     np.testing.assert_allclose(positions[0], [0.5, 0.5, 0.5])
     np.testing.assert_allclose(positions[1], [9.5, 0.5, 0.5])
+    geometry[0].update(reference_tick=810.0, mm_per_tick=0.8)
+    hits["coord"][0, 2] = 810
+    positions = PIMMTensorParser._coordinates(hits, raw["pimm"]["metadata"])
+    np.testing.assert_allclose(positions[0], [0.4, 0.5, 0.5])
 
 
 def test_unlabelled_voxels_excluded_for_training(raw):

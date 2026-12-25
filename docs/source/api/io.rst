@@ -109,7 +109,7 @@ but a wire/tick pair does not define a unique 3D point; these parsers reject
 wire input instead of interpreting its indexes as detector coordinates.
 
 Pixel indexes ``(py, pz, tick)`` are converted using ``pixel_geometry``
-from the Supera label file attributes. The transform uses pixel centers and
+from the Supera label file attributes. The transform uses pixel and tick bin centers (adding 0.5 to each index) and
 nominal drift coordinates, including the stored reference tick and drift
 sign. ``hit_x_from=nominal`` and ``hit_energy=charge`` are required.
 Hit coordinates are not shifted using truth times.

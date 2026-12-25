@@ -11,14 +11,14 @@ PRIORITY = np.array([len(SHAPE_PREC), *(SHAPE_PREC.index(i) for i in range(5))])
 
 @njit(cache=True)
 def project(coords, planes, geom):
-    """Map pixel coordinates and ticks to positions in mm in one pass."""
+    """Map pixel and tick bin centres to positions in mm in one pass."""
     result = np.empty((len(coords), 3), np.float64)
     for i in range(len(coords)):
         p = int(planes[i])
         if not 0 <= p < len(geom):
             raise ValueError("Invalid plane index")
         y, z, t = coords[i]
-        result[i, 0] = geom[p, 0] - geom[p, 1] * (t - geom[p, 2]) * geom[p, 3]
+        result[i, 0] = geom[p, 0] - geom[p, 1] * (t - geom[p, 2] + 0.5) * geom[p, 3]
         result[i, 1] = geom[p, 4] + (y + 0.5) * geom[p, 6]
         result[i, 2] = geom[p, 5] + (z + 0.5) * geom[p, 6]
     return result
