@@ -23,11 +23,6 @@ def corpus(tmp_path, raw):
     root = make_production_sample(
         str(tmp_path / "corpus"), "pixel", n_events=2, n_tasks=2, merge=1
     )
-    # The upstream fixture omits the production threshold used by its
-    # sensor_from_hits=True path; provide that physical file attribute.
-    for path in Path(root).glob("jaxtpc_pixel/*/*/hits/*.h5"):
-        with h5py.File(path, "r+") as file:
-            file["config"].attrs["sensor_threshold"] = 20.0
     for path in Path(root).glob("supera_pixel/*/*/*.h5"):
         with h5py.File(path, "r+") as file:
             meta = raw["pimm"]["metadata"]
@@ -60,7 +55,28 @@ def test_reader_selection_pickle_and_labels(corpus):
     restored.close()
 
 
-@pytest.mark.parametrize("mode", ["sensor", "hits", "sensor_from_hits"])
+def test_reader_releases_all_shards(corpus):
+    """Closing releases every modality and permits the next worker to reopen."""
+    reader = PIMMReader(data_root=corpus)
+    first = reader[0]
+    dataset = reader.dataset
+    handles = [
+        source._h5data
+        for source in (
+            dataset.hits_reader,
+            dataset.sensor_reader,
+            dataset.label_reader,
+            dataset.step_deposit_reader,
+        )
+    ]
+    assert all(files.n_open for files in handles)
+    reader.close()
+    assert all(files.n_open == 0 for files in handles)
+    assert reader[0]["pimm"]["identity"] == first["pimm"]["identity"]
+    reader.close()
+
+
+@pytest.mark.parametrize("mode", ["sensor", "hits"])
 @pytest.mark.parametrize("on_sensor_only", [False, True])
 def test_input_modes_delegate_to_pimm(corpus, mode, on_sensor_only):
     """SPINE preserves the image and labels selected by the upstream API."""

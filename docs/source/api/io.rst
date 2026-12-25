@@ -62,9 +62,9 @@ the loader does not download remote campaigns.
 
 Install ``spine[pimm]``. The optional extra includes PyTorch, ``pimm-data`` and
 HDF5 compression filters. The provisional dependency is pinned to commit
-``73b7703923806be86efc7fbcb8aecf1f5800f045``; an upstream release is still required
+``a2aa01927dd89b1496cca13404d1c7cda28891ad``; an upstream release is still required
 before official adoption. See the `upstream examples
-<https://github.com/OmarAlterkait/pimm-data/tree/73b7703923806be86efc7fbcb8aecf1f5800f045/examples/doraemon>`_.
+<https://github.com/OmarAlterkait/pimm-data/tree/a2aa01927dd89b1496cca13404d1c7cda28891ad/examples/doraemon>`_.
 
 .. code-block:: yaml
 
@@ -87,7 +87,7 @@ before official adoption. See the `upstream examples
 
 ``tasks`` accepts task tokens or glob patterns. PIMM rejects incomplete pairs;
 SPINE entry selection (``n_entry``, ``n_skip``, ``entry_list``) follows indexing.
-There are three explicit image choices:
+There are two image choices:
 
 * ``input_mode: sensor`` retains the actual sensor image. PIMM assigns
   each cell the label of its largest absolute hit contribution. Sensor cells
@@ -95,14 +95,11 @@ There are three explicit image choices:
 * ``input_mode: hits`` (default) reads per-group contributions. ``on_sensor_only: true``
   (default) delegates readout selection to PIMM before voxel aggregation.
   Set it to false only for diagnostics of all contributions.
-* ``input_mode: sensor_from_hits`` uses PIMM's summed contributions, thresholded
-  at the file's sensor threshold, without reading the sensor file. This is not
-  the actual sensor image: upstream contribution thresholds can remove charge
-  and cells. It must not silently replace sensor input in a detector benchmark.
 
-The sensor mode needs hits, sensor and Supera label files. Hits mode also needs
-sensor for its default selection. These modes do not require EDepSim step or
-mctruth files; those are needed for separate step-level truth studies.
+Both modes read hits, Supera labels and step-deposit files for group counts.
+Sensor mode and the default hits selection also read sensor files.
+Each upstream reader keeps at most 16 shard files open per worker, for a
+maximum of 64 cached files with all four readers active.
 
 Coordinates, charge and supervision
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

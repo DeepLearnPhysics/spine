@@ -50,8 +50,7 @@ class PIMMReader(ReaderBase):
         tasks : str or list[str], default "*"
             Task tokens or glob patterns, such as j000000-000004.
         input_mode : str, default "hits"
-            Actual sensor image (sensor), per-group contributions (hits), or
-            PIMM's thresholded sum of contributions (sensor_from_hits).
+            Actual sensor image (sensor) or per-group contributions (hits).
         volume : int, optional
             Restrict input to one detector volume.
         on_sensor_only : bool, default True
@@ -68,8 +67,8 @@ class PIMMReader(ReaderBase):
         """
         if keys is not None and set(keys) != {"pimm"}:
             raise ValueError("PIMMReader exposes the aligned 'pimm' event product.")
-        if input_mode not in ("sensor", "hits", "sensor_from_hits"):
-            raise ValueError("input_mode must be sensor, hits or sensor_from_hits.")
+        if input_mode not in ("sensor", "hits"):
+            raise ValueError("input_mode must be sensor or hits.")
         self.input_mode = input_mode
         try:
             backend = import_module("pimm_data")
@@ -102,7 +101,6 @@ class PIMMReader(ReaderBase):
             modalities=("hits" if input_mode == "hits" else "sensor",),
             hits_on_sensor_only=input_mode == "hits" and on_sensor_only,
             sensor_group=input_mode == "sensor",
-            sensor_from_hits=input_mode == "sensor_from_hits",
             labels="all",
             le_is_stuff=False,
             volume=volume,
@@ -194,6 +192,7 @@ class PIMMReader(ReaderBase):
         """Release upstream HDF5 handles before leaving a worker."""
         self.dataset.hits_reader.close()
         self.dataset.label_reader.close()
+        self.dataset.step_deposit_reader.close()
         if self.dataset.sensor_reader is not None:
             self.dataset.sensor_reader.close()
 
