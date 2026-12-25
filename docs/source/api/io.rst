@@ -133,10 +133,12 @@ for each particle. These optimizations preserve charge sums and label ownership.
 * The tensor sums signed source amplitudes, not MeV. In f3 pixel files the
   amplitudes are mean induced current in electrons/us per 0.5 us tick. SPINE
   does not multiply by tick duration or calibrate them into deposited energy.
-* Semantic labels come from ``segment_motif``: shower, track, Michel, delta, LE.
-  When cells share a SPINE voxel, label priority remains track, shower, delta,
-  Michel, LE, followed by source row order. This is a downstream aggregation
-  convention, not a reproduction of pysupera's internal partitioning.
+* Segmentation and cluster labels use the winning fragment's
+  ``fragment_sem_type``. For example, radiation from a Michel electron
+  can form a shower fragment while retaining its Michel instance ID.
+  Overlaps follow SPINE's ``SHAPE_PREC`` (track, Michel, shower, delta, LE),
+  with source order breaking ties. PPN targets use the instance shape.
+  Regenerate caches made with the earlier ``segment_motif`` convention.
 * Unlabelled sensor cells are retained by default (``include_unlabeled: true``).
   Generic SPINE segmentation currently rejects target -1. Events with unknown
   targets require an explicit loss/evaluation mask; they cannot be assumed

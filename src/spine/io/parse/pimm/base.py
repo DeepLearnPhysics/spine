@@ -10,7 +10,7 @@ from spine.constants import PDG_TO_PID
 from spine.data import Meta
 
 from ..base import ParserBase
-from .voxel import group, project
+from .voxel import PRIORITY, group, project
 
 
 def _shape(code: int | np.ndarray) -> np.ndarray:
@@ -34,7 +34,7 @@ class PIMMParserBase(ParserBase):
 
     Pixel indexes are converted to nominal detector coordinates in mm, then
     voxelized. Metadata uses cm. Charge is summed without energy conversion.
-    Label ties use track, shower, delta, Michel, LE, then source row order.
+    Label ties use track, Michel, shower, delta, LE, then source row order.
     Unlabelled sensor cells are retained by default. Amplitudes from every
     selected sample are summed, including overlaps with unknown labels.
     Wire hits cannot supply a unique 3D position.
@@ -98,21 +98,28 @@ class PIMMParserBase(ParserBase):
         hits, table = raw["image"], raw["particle"]
         points = self._coordinates(hits, raw["metadata"])
         values = np.asarray(hits["energy"]).reshape(-1)
-        semantic = np.asarray(hits["segment_motif"]).reshape(-1)
         fragment = np.asarray(hits["instance_fragment"]).reshape(-1)
         instance = np.asarray(hits["instance_particle"]).reshape(-1)
-        if any(
-            len(col) != len(points) for col in (values, semantic, fragment, instance)
-        ):
+        if any(len(col) != len(points) for col in (values, fragment, instance)):
             raise ValueError("PIMM hit and label row counts differ.")
         if not np.isfinite(values).all() or not np.isfinite(points).all():
             raise ValueError("Nonfinite PIMM hit charge or coordinates.")
-        if np.any((semantic < -1) | (semantic > 4)):
-            raise ValueError("Invalid PIMM semantic labels.")
         for refs in (fragment, instance):
             if np.any((refs < -1) | (refs >= len(table["parent"]))):
                 raise ValueError("Invalid PIMM particle-table reference.")
 
+        # A shower fragment can belong to a Michel instance. Use its own
+        # shape for segmentation and preserve the instance link for grouping.
+        codes = np.asarray(table["fragment_sem_type"])
+        if (
+            codes.shape != (len(table["parent"]),)
+            or not np.issubdtype(codes.dtype, np.integer)
+            or np.any((codes < -1) | (codes > 6))
+        ):
+            raise ValueError("Invalid PIMM fragment semantic labels.")
+        shapes = _shape(codes)
+        # The trailing sentinel also handles unowned hits in an empty table.
+        semantic = np.append(shapes, -1)[fragment]
         event = self._voxelize(points, values, semantic)
         winner = event.pop("winner")
         if not self.include_unlabeled:
@@ -126,7 +133,7 @@ class PIMMParserBase(ParserBase):
             instance=instance[winner],
             columns=table,
         )
-        event["labels"] = self._particle_labels(event, raw["interaction"])
+        event["labels"] = self._particle_labels(event, raw["interaction"], shapes)
         cache[self.grid] = event
         return event
 
@@ -191,9 +198,7 @@ class PIMMParserBase(ParserBase):
         relative = cells - lower_cell
         coords, inverse = np.unique(relative, axis=0, return_inverse=True)
         inverse = inverse.reshape(-1)
-        ranks = np.full(len(points), 5)
-        for rank, shape in enumerate((1, 0, 3, 2, 4)):
-            ranks[semantic == shape] = rank
+        ranks = PRIORITY[semantic + 1]
         # Minimize (semantic precedence, source row) within each voxel without
         # sorting all contributions a second time. Source rows break ties in
         # precisely the same order as the former lexicographic sort.
@@ -254,7 +259,9 @@ class PIMMParserBase(ParserBase):
         return project(coordinates, planes, table)
 
     @staticmethod
-    def _particle_labels(event: dict, interactions: dict) -> dict[str, np.ndarray]:
+    def _particle_labels(
+        event: dict, interactions: dict, shapes: np.ndarray
+    ) -> dict[str, np.ndarray]:
         """Build compact truth labels using upstream particle-table rows.
 
         Parameters
@@ -263,6 +270,8 @@ class PIMMParserBase(ParserBase):
             Prepared image and upstream particle table.
         interactions : dict
             Upstream interaction truth, including vertices in mm.
+        shapes : np.ndarray
+            SPINE semantic class of each fragment row.
 
         Returns
         -------
@@ -297,7 +306,7 @@ class PIMMParserBase(ParserBase):
             "vertex": (vertices / 10.0 - meta.lower) / meta.size,
             "momentum": np.linalg.norm(table["start_mom"][:, :3], axis=1),
             "energy_init": table["start_mom"][:, 3].copy(),
-            "shape": table["motif"].copy(),
+            "shape": shapes,
         }
 
     def endpoints(self, trees: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:

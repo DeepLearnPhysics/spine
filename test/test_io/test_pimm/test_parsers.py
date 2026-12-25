@@ -18,6 +18,30 @@ from spine.io.parse.pimm import (
 )
 
 
+def test_radiative_michel_fragment(raw):
+    """Radiation stays shower, while overlapping Michel ionization wins."""
+    table = raw["pimm"]["particle"]
+    table["fragment_sem_type"][:] = [4, 1, 5]
+    table["fragment_instance"][:] = 0
+    table["instance_sem_type"][:] = [4, -1, -1]
+    table["motif"][:] = [2, 2, 4]
+    hits = raw["pimm"]["image"]
+    hits["instance_particle"][:4] = 0
+    hits["segment_motif"][:4] = [[2], [2], [4], [2]]
+    # Put the more highly charged shower contribution first at the overlap.
+    hits["instance_fragment"][[0, 3]] = [[1], [0]]
+    hits["energy"][[0, 3]] = [[9], [2]]
+    seg = PIMMSegmentationParser("float32", voxel_size_mm=1)(raw)
+    clust = PIMMClusterLabelParser("float32", voxel_size_mm=1)(raw)
+    np.testing.assert_array_equal(seg.features[:, 0], [2, 0, 4, -1])
+    np.testing.assert_array_equal(clust.features[:, 0], [11, 3, 4, -1])
+    np.testing.assert_array_equal(clust.features[:, 1], [0, 1, 2, -1])
+    np.testing.assert_array_equal(clust.particles["shape"], [2, 0, 4])
+    np.testing.assert_array_equal(clust.particles["group"], [0, 0, 0])
+    ppn = PIMMParticlePointsParser("float32", voxel_size_mm=1)(raw)
+    np.testing.assert_array_equal(ppn.features[:, 0], [2])
+
+
 def test_aligned_charge_and_truth(raw):
     """Charge overlaps share winners; unknown inputs keep an ignored target."""
     parser = PIMMTensorParser("float32", voxel_size_mm=1, include_unlabeled=True)
@@ -195,7 +219,8 @@ def test_invalid_grid(kwargs):
         ("metadata", "hit_energy", "energy"),
         ("image", "energy", np.array([[np.nan]] * 5)),
         ("image", "instance_fragment", np.array([[99]] * 5)),
-        ("image", "segment_motif", np.array([[8]] * 5)),
+        ("particle", "fragment_sem_type", np.array([1, 8, 2])),
+        ("particle", "fragment_sem_type", np.array([1, 2])),
         ("image", "energy", np.array([[1.0]])),
     ],
 )
@@ -287,7 +312,7 @@ def test_unlabelled_voxels_excluded_for_training(raw):
     )(raw)
     np.testing.assert_array_equal(tensor.features[:, 0], [11, 3, 4])
     assert np.all(labels.features >= 0)
-    raw["pimm"]["image"]["segment_motif"][:] = -1
+    raw["pimm"]["image"]["instance_fragment"][:] = -1
     raw.pop("_pimm_prepared")
     assert len(PIMMTensorParser("float32", include_unlabeled=False)(raw).features) == 0
 
@@ -312,7 +337,7 @@ def test_voxel_ids_preserve_triplet_grouping(wide, size):
     coords, inverse = np.unique(cells - cells.min(axis=0), axis=0, return_inverse=True)
     inverse = inverse.reshape(-1)
     ranks = np.full(len(points), 5)
-    for rank, shape in enumerate((1, 0, 3, 2, 4)):
+    for rank, shape in enumerate((1, 2, 0, 3, 4)):
         ranks[shapes == shape] = rank
     order = np.lexsort((np.arange(len(points)), ranks, inverse))
     winner = order[np.r_[True, np.diff(inverse[order]) != 0]]

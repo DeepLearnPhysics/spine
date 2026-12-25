@@ -47,6 +47,7 @@ def raw():
         track_id=np.array([10, 80, 150]),
         parent_track_id=np.array([-1, 10, 10]),
         geant4_parent_pdg=np.array([0, 13, 13]),
+        fragment_sem_type=np.array([2, 1, 5]),
         motif=np.array([1, 0, 4]),
         instance_sem_type=np.array([2, 1, -1]),
         is_primary=np.array([1, 0, 0]),

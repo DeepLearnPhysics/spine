@@ -3,6 +3,11 @@
 import numpy as np
 from numba import njit
 
+from spine.constants import SHAPE_PREC
+
+# Index by shape + 1 so an unlabelled hit (-1) loses every labelled tie.
+PRIORITY = np.array([len(SHAPE_PREC), *(SHAPE_PREC.index(i) for i in range(5))])
+
 
 @njit(cache=True)
 def project(coords, planes, geom):
@@ -30,8 +35,6 @@ def group(points, values, semantic, origin, size, capacity):
     keys = np.empty(capacity, np.int64)
     owners = np.empty(capacity, np.int64)
     charge = np.empty(capacity, np.float64)
-    # Ranks for labels -1 through 4. Keep the first hit on equal rank.
-    priority = (5, 1, 0, 3, 2, 4)
     n = 0
     for i in range(len(points)):
         key = 0
@@ -59,7 +62,7 @@ def group(points, values, semantic, origin, size, capacity):
             charge[j] = 0.0
             owners[j] = i
             n += 1
-        elif priority[label + 1] < priority[int(semantic[owners[j]]) + 1]:
+        elif PRIORITY[label + 1] < PRIORITY[int(semantic[owners[j]]) + 1]:
             owners[j] = i
         charge[j] += values[i]
     order = np.argsort(keys[:n])
