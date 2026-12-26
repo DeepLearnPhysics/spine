@@ -2,16 +2,34 @@
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-26
+
 ### Added
 
+- Vary voxel charge after deghosting and before segmentation with
+  `charge_variation`. Estimate local dQ/dx and drift angle to vary
+  recombination, optionally with a separate proton response (#212).
+- Spread charge across neighboring voxels with Gaussian `diffusion` during
+  training or full-chain inference. Optionally restore total image charge
+  after thresholding with `normalize: true` (#214).
+- Restrict charge variations and diffusion to voxels with or without an
+  original truth particle association using `selection: truth` or
+  `selection: unassigned`. The default is `all` (#215).
 - Configure UResNet input and output normalization independently with
-  `input_norm` and `output_norm`. Both default to the existing architecture.
-
+  `input_norm` and `output_norm`. Both default to the existing architecture (#211).
 - Balance cache inference across GPUs by eligible entry count, even for one
-  input file. SPINE consolidates split files before publication (#195).
+  input file. SPINE consolidates split files before publication (#195, #210).
 - Group gradient diagnostics automatically by parameter or module depth and
-  select which metrics to log. The relative naming and depth grouping come
-  from Muhammad Bilal Azam's (@mbilalazam) GrapPA shower study in #193.
+  select which metrics to log (#209). The relative naming and depth grouping
+  come from Muhammad Bilal Azam's (@mbilalazam) GrapPA shower study in #193.
+- Optionally clear unused CUDA cache blocks by step, epoch or reserved
+  memory threshold with `base.cuda_cache` (#216).
+
+### Fixed
+
+- Pass the correct feature dimensions to dense layer and group normalization.
+  Dense batch normalization uses running statistics when a training batch
+  contains a single graph node or edge (#213).
 
 ## [1.6.0] - 2026-12-18
 
