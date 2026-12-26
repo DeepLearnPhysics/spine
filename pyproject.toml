@@ -53,7 +53,7 @@ Documentation = "https://spine.readthedocs.io/"
 # Detector-hit readers and compression filters used by PIMM productions.
 # Provisional doraemon production commit; require a release before adoption.
 pimm = [
-    "pimm-data @ git+https://github.com/OmarAlterkait/pimm-data.git@a2aa01927dd89b1496cca13404d1c7cda28891ad",
+    "pimm-data @ git+https://github.com/OmarAlterkait/pimm-data.git@7fbd06649294227038a923d3955464a9739c7280",
     "hdf5plugin>=4",
 ]
 

@@ -1,4 +1,4 @@
-"""Pixel projection and sparse voxel reduction for PIMM. Keep charge accumulation in original row order."""
+"""Sparse voxel reduction for PIMM. Keep charge accumulation in original row order."""
 
 import numpy as np
 from numba import njit
@@ -10,18 +10,20 @@ PRIORITY = np.array([len(SHAPE_PREC), *(SHAPE_PREC.index(i) for i in range(5))])
 
 
 @njit(cache=True)
-def project(coords, planes, geom):
-    """Map pixel and tick bin centres to positions in mm in one pass."""
-    result = np.empty((len(coords), 3), np.float64)
+def gather_centres(coords, planes, centres, first):
+    """Gather independent x, y, z centres from tick, py, pz bin indices."""
+    xyz = np.empty((len(coords), 3), dtype=np.float64)
     for i in range(len(coords)):
-        p = int(planes[i])
-        if not 0 <= p < len(geom):
-            raise ValueError("Invalid plane index")
-        y, z, t = coords[i]
-        result[i, 0] = geom[p, 0] - geom[p, 1] * (t - geom[p, 2] + 0.5) * geom[p, 3]
-        result[i, 1] = geom[p, 4] + (y + 0.5) * geom[p, 6]
-        result[i, 2] = geom[p, 5] + (z + 0.5) * geom[p, 6]
-    return result
+        plane = planes[i]
+        if not 0 <= plane < len(centres):
+            raise ValueError("Invalid pixel plane index")
+        for axis in range(3):
+            value = coords[i, axis - 1]
+            index = int(value) - first
+            if int(value) != value or not 0 <= index < centres.shape[1]:
+                return None
+            xyz[i, axis] = centres[plane, index, axis]
+    return xyz
 
 
 @njit(cache=True)

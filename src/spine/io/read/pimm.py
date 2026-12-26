@@ -92,8 +92,8 @@ class PIMMReader(ReaderBase):
             if not tasks or len(set(tasks)) != len(tasks):
                 raise ValueError("Expected one hits shard per distinct PIMM task.")
 
-        # Keep all ownership references, including LE; semantic losses decide
-        # which classes to supervise. Never apply upstream transforms twice.
+        # Keep LE ownership. PID and interaction come from the particle table,
+        # so they need no additional per-hit arrays.
         self.dataset = backend.JAXTPCDataset(
             data_root=data_root,
             readout="pixel",
@@ -101,7 +101,12 @@ class PIMMReader(ReaderBase):
             modalities=("hits" if input_mode == "hits" else "sensor",),
             hits_on_sensor_only=input_mode == "hits" and on_sensor_only,
             sensor_group=input_mode == "sensor",
-            labels="all",
+            labels=(
+                "segment_fragment",
+                "segment_motif",
+                "instance_fragment",
+                "instance_particle",
+            ),
             le_is_stuff=False,
             volume=volume,
             allow_partial=False,

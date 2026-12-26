@@ -10,7 +10,7 @@ from spine.constants import PDG_TO_PID
 from spine.data import Meta
 
 from ..base import ParserBase
-from .voxel import PRIORITY, group, project
+from .voxel import PRIORITY, gather_centres, group
 
 
 def _shape(code: int | np.ndarray) -> np.ndarray:
@@ -118,8 +118,13 @@ class PIMMParserBase(ParserBase):
         ):
             raise ValueError("Invalid PIMM fragment semantic labels.")
         shapes = _shape(codes)
-        # The trailing sentinel also handles unowned hits in an empty table.
-        semantic = np.append(shapes, -1)[fragment]
+        semantic = np.asarray(hits["segment_fragment"]).reshape(-1)
+        if (
+            len(semantic) != len(points)
+            or not np.issubdtype(semantic.dtype, np.integer)
+            or np.any((semantic < -1) | (semantic > 4))
+        ):
+            raise ValueError("Invalid PIMM hit fragment labels.")
         event = self._voxelize(points, values, semantic)
         winner = event.pop("winner")
         if not self.include_unlabeled:
@@ -236,27 +241,39 @@ class PIMMParserBase(ParserBase):
             )
         if metadata.get("hit_energy") != "charge":
             raise ValueError("PIMM tensor input requires hit_energy=charge.")
-        coordinates = np.asarray(hits["coord"], dtype=float)
+        from pimm_data import pixel_hits_to_mm
+
+        # Millions of hits share a few thousand bins. Project each bin once
+        # per plane using PIMM's separable nominal pixel transform.
+        coords = np.asarray(hits["coord"])
         planes = np.asarray(hits["plane_id"]).reshape(-1)
-        if coordinates.shape != (len(planes), 3):
-            raise ValueError("Invalid PIMM coordinate or plane array shape.")
-        if planes.size and not np.issubdtype(planes.dtype, np.integer):
-            if not np.all(np.isfinite(planes) & (planes == np.floor(planes))):
-                raise ValueError("Invalid plane index")
-        keys = (
-            "x_anode_mm",
-            "drift_direction",
-            "reference_tick",
-            "mm_per_tick",
-            "y_min_mm",
-            "z_min_mm",
-            "pitch_mm",
+        count = len(hits["planes"])
+        if (
+            len(planes) < 65536
+            or coords.shape != (len(planes), 3)
+            or not np.issubdtype(planes.dtype, np.integer)
+            or not count
+        ):
+            return pixel_hits_to_mm(hits, geometry)
+
+        low, high = coords.min(), coords.max()
+        if not -(2**31) <= low <= high < 2**31:
+            return pixel_hits_to_mm(hits, geometry)
+        first, size = int(low), int(high) - int(low) + 1
+        if size * count > len(planes) // 4:
+            return pixel_hits_to_mm(hits, geometry)
+
+        bins = np.arange(first, first + size)
+        grid = dict(
+            hits,
+            coord=np.tile(bins, count)[:, None].repeat(3, axis=1),
+            plane_id=np.repeat(np.arange(count), size),
         )
-        table = np.empty((len(hits["planes"]), len(keys)), dtype=float)
-        for i, plane in enumerate(hits["planes"]):
-            volume = geometry[int(plane.split("_")[1])]
-            table[i] = [volume[key] for key in keys]
-        return project(coordinates, planes, table)
+        centres = pixel_hits_to_mm(grid, geometry).reshape(count, size, 3)
+        xyz = gather_centres(coords, planes, centres, first)
+        if xyz is not None:
+            return xyz
+        return pixel_hits_to_mm(hits, geometry)
 
     @staticmethod
     def _particle_labels(

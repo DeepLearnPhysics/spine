@@ -62,9 +62,9 @@ the loader does not download remote campaigns.
 
 Install ``spine[pimm]``. The optional extra includes PyTorch, ``pimm-data`` and
 HDF5 compression filters. The provisional dependency is pinned to commit
-``a2aa01927dd89b1496cca13404d1c7cda28891ad``; an upstream release is still required
+``7fbd06649294227038a923d3955464a9739c7280``; an upstream release is still required
 before official adoption. See the `upstream examples
-<https://github.com/OmarAlterkait/pimm-data/tree/a2aa01927dd89b1496cca13404d1c7cda28891ad/examples/doraemon>`_.
+<https://github.com/OmarAlterkait/pimm-data/tree/7fbd06649294227038a923d3955464a9739c7280/examples/doraemon>`_.
 
 .. code-block:: yaml
 
@@ -98,6 +98,11 @@ There are two image choices:
 
 Both modes read hits, Supera labels and step-deposit files for group counts.
 Sensor mode and the default hits selection also read sensor files.
+The image includes ``segment_fragment``, ``segment_motif``, ``instance_fragment``
+and ``instance_particle``. SPINE reads PID and interaction information from the
+particle table instead of expanding ``segment_pid`` and ``instance_interaction``
+on every hit.
+
 Each upstream reader keeps at most 16 shard files open per worker, for a
 maximum of 64 cached files with all four readers active.
 
@@ -108,10 +113,11 @@ The 3D parsers currently require **pixel hits**. Upstream can read wire hits,
 but a wire/tick pair does not define a unique 3D point; these parsers reject
 wire input instead of interpreting its indexes as detector coordinates.
 
-Pixel indexes ``(py, pz, tick)`` are converted using ``pixel_geometry``
-from the Supera label file attributes. The transform uses pixel and tick bin centers (adding 0.5 to each index) and
-nominal drift coordinates, including the stored reference tick and drift
-sign. ``hit_x_from=nominal`` and ``hit_energy=charge`` are required.
+``pimm_data.pixel_hits_to_mm`` maps pixel indexes ``(py, pz, tick)`` to
+nominal bin centers using the label shard's ``pixel_geometry``, reference
+tick and drift sign. For large clouds with repeated integer bins, SPINE
+uses the same helper to build a per-plane lookup table.
+``hit_x_from=nominal`` and ``hit_energy=charge`` are required.
 Hit coordinates are not shifted using truth times.
 
 All spatial parsers share ``voxel_size_mm`` (default 3) and ``origin_mm``
@@ -133,8 +139,9 @@ for each particle. These optimizations preserve charge sums and label ownership.
 * The tensor sums signed source amplitudes, not MeV. In f3 pixel files the
   amplitudes are mean induced current in electrons/us per 0.5 us tick. SPINE
   does not multiply by tick duration or calibrate them into deposited energy.
-* Segmentation and cluster labels use the winning fragment's
-  ``fragment_sem_type``. For example, radiation from a Michel electron
+* Segmentation uses PIMM's ``segment_fragment`` target. The cluster
+  sidecar maps ``fragment_sem_type`` to a shape for every particle row.
+  For example, radiation from a Michel electron
   can form a shower fragment while retaining its Michel instance ID.
   Overlaps follow SPINE's ``SHAPE_PREC`` (track, Michel, shower, delta, LE),
   with source order breaking ties. PPN targets use the instance shape.

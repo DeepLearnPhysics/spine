@@ -85,7 +85,14 @@ def test_input_modes_delegate_to_pimm(corpus, mode, on_sensor_only):
     )
     expected = reader.dataset.get_data(0)["hits" if mode == "hits" else "sensor"]
     actual = reader[0]["pimm"]["image"]
-    for key in ("coord", "energy", "plane_id", "segment_motif", "instance_particle"):
+    for key in (
+        "coord",
+        "energy",
+        "plane_id",
+        "segment_fragment",
+        "segment_motif",
+        "instance_particle",
+    ):
         np.testing.assert_array_equal(actual[key], expected[key])
     reader.close()
 
@@ -186,3 +193,10 @@ def test_hit_file_selection(corpus, tmp_path):
         PIMMReader(data_root=corpus, file_keys=[str(hits[0])] * 2)
     with pytest.raises(ValueError, match="pixel hits"):
         PIMMReader(data_root=corpus, file_keys=str(manifest))
+
+    # A copied shard with the same task token is not the selected source.
+    copy = tmp_path / hits[0].parent.parent.name / "hits" / hits[0].name
+    copy.parent.mkdir(parents=True)
+    copy.touch()
+    with pytest.raises(ValueError, match="differ from"):
+        PIMMReader(data_root=corpus, file_keys=[str(copy)])

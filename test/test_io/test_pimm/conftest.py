@@ -84,6 +84,7 @@ def raw():
                 plane_id=np.zeros((5, 1), int),
                 planes=["volume_0_Pixel"],
                 readout_type="pixel",
+                segment_fragment=np.array([[1], [0], [4], [0], [-1]]),
                 segment_motif=np.array([[1], [0], [4], [0], [-1]]),
                 instance_fragment=np.array([[0], [1], [2], [1], [-1]]),
                 instance_particle=np.array([[0], [1], [0], [1], [-1]]),

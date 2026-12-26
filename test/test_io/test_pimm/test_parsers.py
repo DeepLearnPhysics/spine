@@ -30,6 +30,7 @@ def test_radiative_michel_fragment(raw):
     hits["segment_motif"][:4] = [[2], [2], [4], [2]]
     # Put the more highly charged shower contribution first at the overlap.
     hits["instance_fragment"][[0, 3]] = [[1], [0]]
+    hits["segment_fragment"][:4] = [[0], [0], [4], [2]]
     hits["energy"][[0, 3]] = [[9], [2]]
     seg = PIMMSegmentationParser("float32", voxel_size_mm=1)(raw)
     clust = PIMMClusterLabelParser("float32", voxel_size_mm=1)(raw)
@@ -214,6 +215,8 @@ def test_invalid_grid(kwargs):
     "part,key,value",
     [
         ("image", "readout_type", "wire"),
+        ("image", "segment_fragment", np.array([0])),
+        ("image", "segment_fragment", np.array([0, 1, 2, 3, 5])),
         ("metadata", "pixel_geometry", None),
         ("metadata", "hit_x_from", "true_t0"),
         ("metadata", "hit_energy", "energy"),
@@ -308,6 +311,33 @@ def test_opposite_drift_volumes(raw):
     np.testing.assert_allclose(positions[0], [0.4, 0.5, 0.5])
 
 
+def test_repeated_bin_projection(raw):
+    """Match upstream even for swapped planes, signed ticks and fractional bins."""
+    from pimm_data import pixel_hits_to_mm
+
+    meta = raw["pimm"]["metadata"]
+    geometry = meta["pixel_geometry"]
+    geometry.append(
+        dict(geometry[0], x_anode_mm=10.0, drift_direction=1, reference_tick=810.0)
+    )
+    hits = raw["pimm"]["image"]
+    hits["planes"] = ["volume_1_Pixel", "volume_0_Pixel"]
+    hits["plane_id"] = np.tile([0, 1], 32768).astype(np.int32)
+    hits["coord"] = np.tile([[5, 3, -1], [1, 4, 810]], (32768, 1)).astype(np.float32)
+    for tick in (-1, 1.5, 100000):
+        hits["coord"][0, 2] = tick
+        np.testing.assert_array_equal(
+            PIMMTensorParser._coordinates(hits, meta), pixel_hits_to_mm(hits, geometry)
+        )
+    hits["coord"][0, 2] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        PIMMTensorParser._coordinates(hits, meta)
+    hits["coord"][0, 2] = 0
+    hits["plane_id"][0] = -1
+    with pytest.raises(ValueError, match="plane index"):
+        PIMMTensorParser._coordinates(hits, meta)
+
+
 def test_unlabelled_voxels_excluded_for_training(raw):
     """Explicit truth filtering retains charge in labelled overlaps."""
     tensor = PIMMTensorParser("float32", voxel_size_mm=1, include_unlabeled=False)(raw)
@@ -317,6 +347,7 @@ def test_unlabelled_voxels_excluded_for_training(raw):
     np.testing.assert_array_equal(tensor.features[:, 0], [11, 3, 4])
     assert np.all(labels.features >= 0)
     raw["pimm"]["image"]["instance_fragment"][:] = -1
+    raw["pimm"]["image"]["segment_fragment"][:] = -1
     raw.pop("_pimm_prepared")
     assert len(PIMMTensorParser("float32", include_unlabeled=False)(raw).features) == 0
 
@@ -391,3 +422,15 @@ def test_voxel_key_limits(size):
     np.testing.assert_array_equal(result["energy"], counts)
     if size:
         np.testing.assert_array_equal(result["coords"], unique - unique.min(axis=0))
+
+
+def test_bad_voxel_inputs():
+    """Reject row misalignment and invalid labels before assigning owners."""
+    parser = PIMMTensorParser("float32")
+    points = np.zeros((5000, 3))
+    values = np.ones(5000)
+    labels = np.full(5000, 5)
+    with pytest.raises(ValueError, match="row counts"):
+        parser._voxelize(points, values, labels[:-1])
+    with pytest.raises(ValueError, match="Invalid label"):
+        parser._voxelize(points, values, labels)
