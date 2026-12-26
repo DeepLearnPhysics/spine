@@ -296,3 +296,44 @@ External providers can be registered with `register_provider`, or referenced
 as `package.module:PROVIDER_SPEC`. A provider may publish several capabilities
 at once—for example, semantic predictions and fragments—without any change to
 `FullChain`.
+
+## Local charge variations before segmentation
+
+Place the optional `charge_variation` provider immediately after deghosting
+and hit charge rescaling, before any nominal calibration or segmentation.
+It requires `meta` in the model inputs. Supply `sources` for TPC assignment
+or the nearest TPC is used. Pass `run_info` for run-dependent corrections.
+The stage uses its own `calibration` block only to estimate electrons.
+Specify gain once or set `gain_applied: true` for input in electrons.
+Lifetime and transparency corrections are optional. The provider multiplies
+the original charge by the resulting scale, so subsequent stages still see
+the input charge units. Existing nominal calibration stays in place.
+
+With `use_labels: true`, also pass `seg_label` and `clust_label` with particle
+information. The label adapter uses the retained original indices to propagate
+unambiguous associations to residual ghosts. This temporary assignment leaves
+the original truth available for semantic adaptation. Omit `use_labels` for
+a purely geometric estimate without truth inputs.
+
+The estimator uses a 0.52 cm radius by default. Within each TPC it sums
+charge over same-particle neighbors and the central voxel, falling back to
+all neighbors when the particle is unknown or has no neighbor. The length
+is the span along the local PCA axis plus one mean voxel crossing length.
+This assumes cubic voxels. Isolated points, tied leading axes, nonpositive
+charge or density, and invalid recombination inversions keep their charge.
+
+Each of `default` and `proton` accepts one of the following options.
+
+- `recombination: {mbox_beta: 0.21}` overrides parameters of the
+  `nominal` model. SPINE inverts the nominal response and takes the ratio
+  of varied to nominal charge at the same energy loss and drift angle.
+  Use `recombination: {}` for an identity check.
+  Supported models are `birks`, `mbox` and `mbox_ell`.
+- `response_func: "1 + 0.01 * (x > 80000)"` evaluates a multiplicative
+  NumExpr function of local charge density in electrons/cm.
+- `scale: 1.01` supplies a constant factor for resolved points.
+
+Without a proton block, the default applies to all particle types. A proton
+block requires labels and replaces the default for proton-labeled voxels.
+Other voxels, including unknown PID, use the default. Omitting the default
+leaves those voxels unchanged. Omit the stage to disable the variation.
