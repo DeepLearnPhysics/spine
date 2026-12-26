@@ -377,6 +377,7 @@ Utils modules
 .. autosummary::
    :toctree: generated/modules
 
+   spine.utils.torch.cache
    spine.utils.torch.devices
    spine.utils.torch.runtime
 

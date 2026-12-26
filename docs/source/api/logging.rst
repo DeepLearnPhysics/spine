@@ -36,6 +36,41 @@ elapsed time: iteration timers exclude the subsequent logging work.
 Under an external launcher such as torchrun, the CLI banner and startup
 header are printed only by global rank zero. Warnings and errors remain visible.
 
+CUDA cache clearing
+-------------------
+
+For workloads with occasional large batches, the driver can release unused
+PyTorch allocator blocks before loading the next batch. Each rank checks its
+own current CUDA device. Clearing cannot free live tensors or guarantee that
+a batch will fit. Leave this option off unless the workload needs it.
+
+.. code-block:: yaml
+
+   base:
+     cuda_cache:
+       clear_threshold: 0.5
+       clear_step: null
+       clear_epoch: null
+
+* ``clear_threshold`` is a fraction strictly between zero and one. The example
+  clears when PyTorch reserves more than half of total device memory,
+  including memory occupied by live tensors.
+* ``clear_step`` and ``clear_epoch`` accept positive integers. For example,
+  ``clear_step: 100`` clears before the next batch after every 100 completed
+  iterations. With ``clear_epoch: 1``, the driver clears before the first
+  batch after each epoch boundary. Resumed runs use restored progress.
+* Training and inference use all configured triggers. Checkpoint validation
+  uses the threshold and restarts the step counter on each validation pass.
+  It does not advance the training epoch counter.
+
+Each trigger defaults to ``null``. Multiple matches clear just once. CPU runs
+and configurations without active triggers keep the existing log schema.
+When enabled, per-rank logs record ``cuda_cache_cleared`` (0 or 1) and
+``cuda_cache_time`` (seconds spent checking and clearing, included in
+``iteration_time``). The timer measures host elapsed time without adding a
+CUDA synchronization or distributed barrier. Later allocation costs appear
+elsewhere in the iteration.
+
 .. currentmodule:: spine.logging
 
 .. autosummary::
