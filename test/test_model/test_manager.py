@@ -2038,3 +2038,36 @@ def test_manager_requires_implementation_selector():
     """Model configuration must identify an implementation before initialization."""
     with pytest.raises(ValueError, match="Model configuration requires `provider`"):
         ModelManager(modules={}, network_input={})
+
+
+@pytest.mark.parametrize(
+    "source,target", [("minkowski", "spconv"), ("spconv", "minkowski")]
+)
+def test_cross_backend_resume_requires_weights_only(tmp_path, source, target):
+    """Reject incompatible optimizer restores before mutating any parameters."""
+    path = tmp_path / "weights.ckpt"
+    net = torch.nn.Linear(1, 1)
+    net.sparse_backend = target
+    initial = net.weight.detach().clone()
+    checkpoint = {
+        "state_dict": {"weight": initial + 1, "bias": net.bias},
+        "optimizer": {},
+        "global_step": 2,
+    }
+    if source != "minkowski":
+        checkpoint["sparse_backend"] = source
+    torch.save(checkpoint, path)
+    manager = make_bare_manager(
+        model_name="test",
+        model_cfg={},
+        net=net,
+        train=True,
+        restore_optimizer=True,
+        resume_training=True,
+    )
+    with pytest.raises(ValueError, match="resume: false"):
+        manager.load_weights(str(path))
+    torch.testing.assert_close(net.weight, initial)
+    manager.restore_optimizer = manager.resume_training = False
+    manager.load_weights(str(path))
+    torch.testing.assert_close(net.weight, initial + 1)

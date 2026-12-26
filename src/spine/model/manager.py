@@ -35,6 +35,16 @@ from .common.gradient import GradientTracker
 from .factories import model_factory
 
 
+def _optimizer_backend(model: Any) -> str:
+    """Identify non-default sparse layers without importing optional engines."""
+    if isinstance(model, torch.nn.Module):
+        for layer in model.modules():
+            name = getattr(layer, "sparse_backend", None)
+            if isinstance(name, str):
+                return name
+    return "minkowski"
+
+
 class ModelManager:
     """Groups all relevant functions to construct a model and its loss."""
 
@@ -809,6 +819,20 @@ class ModelManager:
                     checkpoint = torch.load(f, map_location=self.device)
                 checkpoint_state = checkpoint["state_dict"]
 
+            if (
+                is_full_model
+                and self.train
+                and getattr(self, "restore_optimizer", False)
+                and "optimizer" in checkpoint
+            ):
+                saved = checkpoint.get("sparse_backend", "minkowski")
+                current = _optimizer_backend(net)
+                if saved != current:
+                    raise ValueError(
+                        f"Cannot resume optimizer state from {saved} on {current}. "
+                        "Use resume: false to load model weights only."
+                    )
+
             net_state = net.state_dict()
             destination_name = "<root>"
             if is_full_model:
@@ -1473,6 +1497,10 @@ class ModelManager:
             "state_dict": model.state_dict(),
             "optimizer": self.optimizer.state_dict(),
         }
+
+        backend = _optimizer_backend(model)
+        if backend != "minkowski":
+            checkpoint["sparse_backend"] = backend
 
         # Parameter-free objectives deliberately add no checkpoint field,
         # retaining compatibility with existing sum/fixed checkpoints.
