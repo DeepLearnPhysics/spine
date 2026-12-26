@@ -10,6 +10,7 @@ independent of the orchestration layer that consumes the calculations.
 .. autosummary::
    :toctree: generated
 
+   dqdx
    energy_loss
    mcs
    pid

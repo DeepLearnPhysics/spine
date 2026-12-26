@@ -271,6 +271,7 @@ Model modules
    spine.model.full_chain.point
    spine.model.full_chain.providers.aggregation
    spine.model.full_chain.providers.calibration
+   spine.model.full_chain.providers.charge_variation
    spine.model.full_chain.providers.deghost
    spine.model.full_chain.providers.diffusion
    spine.model.full_chain.providers.fragmentation
@@ -376,6 +377,7 @@ Utils modules
 .. autosummary::
    :toctree: generated/modules
 
+   spine.utils.torch.cache
    spine.utils.torch.devices
    spine.utils.torch.runtime
 

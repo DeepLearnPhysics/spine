@@ -346,6 +346,18 @@ def test_validation_manager_runs_fraction_logs_and_updates_stopping(
     assert log_df["iter"].tolist() == [0.0, 1.0]
     assert log_df["epoch"].tolist() == [0.75, 0.75]
     assert log_df["loss"].tolist() == [3.0, 5.0]
+    from spine.utils.torch import cache
+
+    monkeypatch.setattr(
+        cache, "torch", SimpleNamespace(cuda=SimpleNamespace(empty_cache=lambda: None))
+    )
+    manager.cuda_cache = cache.CUDACachePolicy(clear_step=1)
+    assert manager.run(iteration=4, epoch=1.25) == {"loss": 6.0}
+    timed = np.genfromtxt(
+        tmp_path / "validation_log-0000005.csv", delimiter=",", names=True
+    )
+    assert timed["cuda_cache_cleared"].tolist() == [0, 1]
+    assert np.all(timed["cuda_cache_time"] <= timed["iteration_time"])
     assert manager.update_best_checkpoint(metrics)
     assert not manager.update_best_checkpoint(metrics)
     assert not manager.update_early_stopping(metrics)

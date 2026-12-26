@@ -129,7 +129,11 @@ def adapt_event(adapter, clusters, semantic, prediction, orig_index=None):
     )
     cluster_batch = ClusterLabelBatch(TensorBatch.from_data_list([cluster_data]))
     semantic_batch = TensorBatch.from_data_list([semantic])
-    prediction_batch = TensorBatch(prediction, counts=[len(prediction)])
+    prediction_batch = (
+        None
+        if prediction is None
+        else TensorBatch(prediction, counts=[len(prediction)])
+    )
 
     index_batch = None
     if orig_index is not None:
@@ -462,3 +466,85 @@ def test_adapter_splits_disconnected_effective_target():
     assert np.all(adapted.features[:, 1] >= 0)
     assert len(np.unique(adapted.features[:, 1])) == 2
     np.testing.assert_array_equal(adapted.features[:, 0], [3, 5])
+
+
+def test_deghost_only_preserves_sources_and_rejects_ties():
+    """Only retained valid seeds propagate, without splitting disconnected IDs."""
+    coords = np.zeros((12, 3), dtype=np.float32)
+    coords[:, 0] = np.arange(12)
+    clusters, semantic = event_products(
+        coords,
+        [0, 5, 5, 5, 1, 5, 1, 5, 5, 0, 5, 0],
+        coords[[0, 4, 6, 9, 11]],
+        [[10, 7], [20, 8], [30, 9], [40, -1], [50, 7]],
+    )
+    before = clusters.features.copy()
+    adapter = adapter_for_numpy()
+    with pytest.raises(ValueError, match="orig_index"):
+        adapt_event(adapter, clusters, semantic, None)
+    # Remove source 6 and ghost 8. Ghost 7 is isolated and 10 can only use 11.
+    retained = np.array([0, 1, 2, 3, 4, 5, 7, 9, 10, 11])
+    result = adapt_event(adapter, clusters, semantic, None, retained)
+    np.testing.assert_array_equal(result.coords, coords[retained])
+    np.testing.assert_array_equal(result.cluster_ids, [7, 7, -1, 8, 8, 8, -1, -1, 7, 7])
+    np.testing.assert_array_equal(clusters.features, before)
+
+
+def test_deghost_only_empty_and_unreachable():
+    """Retained ghosts without surviving seeds keep invalid features."""
+    clusters, semantic = event_products(
+        [[0, 0, 0], [1, 0, 0]], [1, 5], [[0, 0, 0]], [[1, 4]]
+    )
+    adapter = adapter_for_numpy()
+    empty = adapt_event(adapter, clusters, semantic, None, np.array([], dtype=int))
+    assert len(empty) == 0
+    ghosts = adapt_event(adapter, clusters, semantic, None, np.array([1]))
+    assert np.all(ghosts.features == -1)
+
+
+def test_deghost_only_torch_batch():
+    """Resolve multi-hop matches independently in each original event domain."""
+    coords = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+    compact = TensorBatch.from_data_list(
+        [
+            TensorData(
+                torch.tensor([[1.0, float(i)]]),
+                coords=coords[:1],
+                schema=ClusterLabelData.tensor_schema(False),
+            )
+            for i in (3, 7)
+        ]
+    )
+    labels = ClusterLabelBatch(compact)
+    truth = TensorBatch.from_data_list(
+        [TensorData(torch.tensor([1.0, 5.0, 5.0]), coords=coords) for _ in range(2)]
+    )
+    index = IndexBatch(torch.tensor([0, 1, 2, 3, 5]), spans=[3, 3], counts=[3, 2])
+    before = labels.tensor.clone()
+    result = ClusterLabelAdapter().adapt(labels, truth, orig_index=index)
+    assert result[0].cluster_ids.tolist() == [3, 3, 3]
+    assert result[1].cluster_ids.tolist() == [7, -1]
+    assert torch.equal(labels.tensor, before)
+
+
+def test_deghost_only_preserves_particle_table_and_retained_order():
+    """A retained ghost inherits the surviving seed's event-local particle row."""
+    compact = TensorBatch(
+        np.array([[0, 0, 0, 0, 1, 10, 0], [0, 2, 0, 0, 1, 20, 1]], dtype=np.float32),
+        counts=[2],
+        has_batch_col=True,
+        coord_cols=(1, 2, 3),
+    )
+    labels = ClusterLabelBatch(
+        compact, {"pid": TensorBatch(np.array([2, 4]), counts=[2])}
+    )
+    coords = np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]], dtype=np.float32)
+    truth = TensorBatch.from_data_list(
+        [TensorData(np.array([0, 5, 1], dtype=np.float32), coords=coords)]
+    )
+    index = IndexBatch(np.array([2, 1]), spans=[3], counts=[2])
+    result = ClusterLabelAdapter()(labels, truth, orig_index=index)
+    np.testing.assert_array_equal(result[0].coords, coords[[2, 1]])
+    np.testing.assert_array_equal(result[0].particle_indexes, [1, 1])
+    np.testing.assert_array_equal(result[0].pids, [4, 4])
+    np.testing.assert_array_equal(labels[0].particle_indexes, [0, 1])

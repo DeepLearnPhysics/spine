@@ -1017,6 +1017,7 @@ def test_initialize_validation_requires_training_checkpoint_loader(monkeypatch):
         "csv_buffer_size": 8,
         "log_step": 4,
         "log_ranks": True,
+        "cuda_cache": None,
     }
 
 
@@ -2162,3 +2163,43 @@ def test_resume_preserves_colliding_training_logs(tmp_path, iteration, distribut
     with pytest.raises(FileExistsError):
         drv.initialize_log()
     assert path.read_text() == "must not overwrite"
+
+
+def test_cuda_cache_driver(monkeypatch):
+    """Include checks in iteration time without changing event products."""
+    from spine.utils.torch import cache
+
+    calls = []
+    monkeypatch.setattr(cache.runtime, "cuda_is_available", lambda: True)
+    monkeypatch.setattr(
+        cache,
+        "torch",
+        SimpleNamespace(
+            cuda=SimpleNamespace(empty_cache=lambda: calls.append("clear"))
+        ),
+    )
+    drv = bare_driver()
+    drv.watch = StopwatchManager()
+    drv.watch.initialize("iteration")
+    cfg = {"cuda_cache": {"clear_step": 2}, "world_size": 1, "seed": 1}
+    drv.initialize_base(**Driver.extract_driver_base_config(cfg))
+    drv.model = drv.builder = drv.post = drv.ana = None
+    drv.cfg = {}
+    drv.io = SimpleNamespace(
+        load=lambda *args: calls.append("load") or {"index": 0},
+        unwrap=lambda data: data,
+        write=lambda *args: None,
+        watch=StopwatchManager(),
+        iter_per_epoch=5,
+    )
+    rows = []
+    drv.log_manager = SimpleNamespace(append=lambda data, *args: rows.append(data))
+    for i in [2, 3]:
+        data = drv.process(iteration=i)
+        drv.log(data, "", i, stdout=False)
+        assert data == {"index": 0}
+        assert (
+            drv.watch.time("iteration").wall >= drv.watch.time("cuda_cache").wall >= 0
+        )
+    assert calls == ["clear", "load", "load"]
+    assert [row["cuda_cache_cleared"] for row in rows] == [1, 0]
