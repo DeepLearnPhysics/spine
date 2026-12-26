@@ -57,6 +57,7 @@ Implementation modules
    lifetime
    recombination
    response
+   selection
    smearing
    transparency
    variation

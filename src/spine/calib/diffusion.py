@@ -11,6 +11,8 @@ from scipy.special import ndtr
 from spine.constants import GHOST_SHP
 from spine.geo import GeoManager
 
+from .selection import VariationSelection, voxel_lookup
+
 
 class GaussianDiffusion:
     """Distribute charge with a voxel-integrated Gaussian kernel."""
@@ -66,7 +68,7 @@ class GaussianDiffusion:
         offsets = np.argwhere(kernel > 0) - np.array(kernel.shape) // 2
         return offsets, kernel[kernel > 0]
 
-    def __call__(self, coords, charge, meta, sources=None, module_id=0):
+    def __call__(self, coords, charge, meta, sources=None, module_id=0, selected=None):
         """Compute the sparse destination-by-source transport matrix.
 
         Parameters
@@ -82,6 +84,9 @@ class GaussianDiffusion:
             largest kernel weight and cannot mix different source IDs.
         module_id : int, default 0
             Target detector module for an image translated during collation.
+        selected : np.ndarray, optional
+            Boolean mask of charge donors to diffuse. Other donors have
+            identity transport, including through the charge cut.
 
         Returns
         -------
@@ -113,6 +118,14 @@ class GaussianDiffusion:
         ids = np.ravel_multi_index(xyz.T, count)
         if len(np.unique(ids)) != len(ids):
             raise ValueError("Merge duplicate input voxels before diffusion.")
+        if selected is not None:
+            selected = np.asarray(selected)
+            if selected.dtype != bool or selected.shape != q.shape:
+                raise ValueError("Expected one boolean selection per input voxel.")
+            if not selected.any():
+                return xyz, q, eye(len(q), format="csr")
+            if selected.all():
+                selected = None
         offsets, weights = self._kernel(size, count)
         if len(offsets) == 1 or not len(q):
             matrix = eye(len(q), format="csr")
@@ -126,6 +139,11 @@ class GaussianDiffusion:
                 targets = xyz[start : start + step, None] + offsets
                 i, k = np.nonzero(((targets >= 0) & (targets < count)).all(axis=2))
                 flat = np.ravel_multi_index(targets[i, k].T, count)
+                # Preserve background sites even for fixed occupancy and
+                # source-boundary arbitration, but never spread their charge.
+                if selected is not None:
+                    keep = selected[i + start] | (flat == ids[i + start])
+                    flat, i, k = flat[keep], i[keep], k[keep]
                 blocks.append((flat, i + start, weights[k]))
             flat, col, weight = (np.concatenate(a) for a in zip(*blocks))
             del blocks
@@ -172,20 +190,33 @@ class GaussianDiffusion:
             matrix = csr_matrix((weight, (row, col)), shape=(len(dest), len(q)))
         values = matrix @ q
         if self.threshold is not None:
-            keep = values >= self.threshold
-            dest, values, matrix = dest[keep], values[keep], matrix[keep]
-            if self.normalize and not np.all(keep):
-                total = q.sum()
-                if total > 0:
-                    retained = values.sum()
+            # At mixed destinations only selected contributions participate
+            # in the cut and rescaling. Add back the identity columns intact.
+            signal = q if selected is None else np.where(selected, q, 0)
+            varied = values if selected is None else matrix @ signal
+            keep = varied >= self.threshold
+            if not np.all(keep):
+                factor = 1.0
+                total = signal.sum()
+                if self.normalize and total > 0:
+                    retained = varied[keep].sum()
                     if retained == 0:
                         raise ValueError(
                             "Cannot normalize diffusion after removing all charge. "
                             "Lower the threshold."
                         )
-                    # Preserve the threshold decision and keep the provenance
-                    # map and transported labels consistent with the charge.
-                    matrix.data *= total / retained
+                    factor = total / retained
+                if selected is None:
+                    dest, matrix = dest[keep], matrix[keep]
+                    matrix.data *= factor
+                    values = values[keep] * factor
+                else:
+                    rows = np.repeat(np.arange(len(dest)), np.diff(matrix.indptr))
+                    active = selected[matrix.indices]
+                    matrix.data[active] *= factor * keep[rows[active]]
+                    matrix.eliminate_zeros()
+                    occupied = np.diff(matrix.indptr) > 0
+                    dest, matrix = dest[occupied], matrix[occupied]
                     values = matrix @ q
         return dest, values, matrix
 
@@ -217,19 +248,6 @@ def _winner(matrix, charge, owners):
     ]
 
 
-def _lookup(coords, other, count):
-    """Map image rows into a possibly compact, reordered voxel product."""
-    ids = np.ravel_multi_index(other.astype(np.int64).T, count)
-    if len(np.unique(ids)) != len(ids):
-        raise ValueError("Expected unique label coordinates.")
-    if not len(ids):
-        return np.full(len(coords), -1, dtype=int)
-    target = np.ravel_multi_index(coords.astype(np.int64).T, count)
-    order = np.argsort(ids)
-    index = order[np.searchsorted(ids[order], target).clip(max=len(ids) - 1)]
-    return np.where(ids[index] == target, index, -1)
-
-
 def diffuse_event(
     kernel,
     meta,
@@ -240,6 +258,7 @@ def diffuse_event(
     energy_label=None,
     charge_label=None,
     module_id=0,
+    selection="all",
 ):
     """Transport a charge image and its aligned event products together.
 
@@ -263,6 +282,8 @@ def diffuse_event(
         Charge truth to transport with the same weights.
     module_id : int, default 0
         Target module for translated images.
+    selection : str, default "all"
+        Choose all, truth-associated or unassigned input voxels.
 
     Returns
     -------
@@ -282,10 +303,10 @@ def diffuse_event(
         and not np.array_equal(sources.coords, coords)
     ):
         raise ValueError("Detector sources must align with input voxels.")
-    dest, values, matrix = kernel(coords, q, meta, source_ids, module_id)
+    lookup = None
     owners = None
     if clust_label is not None:
-        lookup = _lookup(coords, clust_label.coords, meta.count)
+        lookup = voxel_lookup(coords, clust_label.coords, meta.count)
         valid = lookup >= 0
         owners = np.full(len(coords), -1, dtype=int)
         ids = (
@@ -294,6 +315,8 @@ def diffuse_event(
             else clust_label.cluster_ids
         )
         owners[valid] = ids[lookup[valid]]
+    selected = VariationSelection(selection).mask(coords, clust_label, meta, lookup)
+    dest, values, matrix = kernel(coords, q, meta, source_ids, module_id, selected)
     donor = _winner(matrix, q, owners)
 
     def transfer(product, index, value=None):
@@ -323,7 +346,7 @@ def diffuse_event(
                 raise ValueError(f"{name} must align with input voxels.")
             index = np.arange(len(coords))
         else:
-            index = _lookup(coords, product.coords, meta.count)
+            index = voxel_lookup(coords, product.coords, meta.count)
             if np.any(index < 0):
                 raise ValueError(f"Missing {name} rows for input voxels.")
         value = None

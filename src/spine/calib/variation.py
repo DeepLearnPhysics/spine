@@ -90,6 +90,7 @@ class ChargeVariation:
         voxel_size: float,
         particle_ids: np.ndarray | None = None,
         pids: np.ndarray | None = None,
+        selected: np.ndarray | None = None,
     ) -> np.ndarray:
         """Return one factor per input voxel, leaving unresolved rows unchanged.
 
@@ -103,6 +104,9 @@ class ChargeVariation:
             Voxel pitch in cm.
         particle_ids, pids : np.ndarray, optional
             Per-voxel particle indexes and SPINE particle types.
+        selected : np.ndarray, optional
+            Boolean mask of eligible response targets. The full point
+            cloud remains available for the local density estimate.
         """
         if "proton" in self.responses and pids is None:
             raise ValueError("Proton variations require particle PID labels.")
@@ -110,6 +114,8 @@ class ChargeVariation:
             points, electrons, particle_ids, self.radius, voxel_size
         )
         valid = (electrons > 0) & (dqdx > 0) & np.isfinite(dqdx)
+        if selected is not None:
+            valid &= selected
         protons = (
             (pids == PROT_PID)
             if "proton" in self.responses

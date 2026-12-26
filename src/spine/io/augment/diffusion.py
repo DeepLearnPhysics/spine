@@ -3,6 +3,7 @@
 import numpy as np
 
 from spine.calib.diffusion import GaussianDiffusion, diffuse_event
+from spine.calib.selection import VariationSelection
 
 from .base import AugmentBase
 from .spatial import discover_spatial_products
@@ -13,7 +14,9 @@ class DiffusionAugment(AugmentBase):
 
     name = "diffusion"
 
-    def __init__(self, sigma, sigma_max=None, p=1.0, data_key="data", **options):
+    def __init__(
+        self, sigma, sigma_max=None, p=1.0, data_key="data", selection="all", **options
+    ):
         """Configure fixed or uniformly sampled additional Gaussian widths.
 
         Parameters
@@ -26,9 +29,13 @@ class DiffusionAugment(AugmentBase):
             Application probability per event.
         data_key : str, default 'data'
             Input charge image key.
+        selection : str, default "all"
+            Select "all", "truth" or "unassigned" input voxels using original
+            particle associations.
         **options : dict
             Additional GaussianDiffusion options.
         """
+        self.selection = VariationSelection(selection)
         self.kernel = GaussianDiffusion(sigma, **options)
         self.upper = None
         if sigma_max is not None:
@@ -80,7 +87,9 @@ class DiffusionAugment(AugmentBase):
             )
             if key in data
         }
-        result, _ = diffuse_event(kernel, meta, image, **labels)
+        result, _ = diffuse_event(
+            kernel, meta, image, selection=self.selection, **labels
+        )
         data[self.data_key] = result.pop("data")
         data.update(result)
         context["spatial"] = discover_spatial_products(data)

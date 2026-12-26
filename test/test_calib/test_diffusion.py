@@ -120,3 +120,41 @@ def test_normalization_empty_and_identity(grid):
     assert kernel(coords, [0], grid)[1].size == 0
     assert kernel(np.empty((0, 3)), [], grid)[1].size == 0
     np.testing.assert_array_equal(kernel(coords, [2], grid)[1], [2])
+
+
+@pytest.mark.parametrize("expand", [True, False])
+@pytest.mark.parametrize("normalize", [True, False])
+def test_selected_transport(grid, expand, normalize):
+    """Background neither rescues subthreshold signal nor participates in scaling."""
+    xyz = np.array([[4, 4, 4], [5, 4, 4], [2, 4, 4]])
+    q = np.array([10.0, 100.0, 0.1])
+    selected = np.array([True, False, False])
+    kernel = GaussianDiffusion(
+        [1, 0, 0], threshold=3.0, expand=expand, normalize=normalize
+    )
+    dest, values, matrix = kernel(xyz, q, grid, selected=selected)
+    weights = matrix.toarray()
+    for i in (1, 2):
+        match = (dest == xyz[i]).all(axis=1)
+        np.testing.assert_array_equal(weights[:, i], match)
+    np.testing.assert_allclose(matrix @ q, values)
+    if normalize:
+        assert values.sum() == pytest.approx(q.sum())
+    if expand:
+        assert values[dest[:, 0] == 5].item() == 100.0
+        assert len(values) == 3
+    else:
+        assert values[dest[:, 0] == 5].item() > 100.0
+    with pytest.raises(ValueError, match="Lower the threshold"):
+        GaussianDiffusion(0, threshold=11.0, normalize=True)(
+            xyz, q, grid, selected=selected
+        )
+
+
+def test_empty_and_full_selections(grid):
+    kernel = GaussianDiffusion(0.5, threshold=1.0)
+    args = (np.array([[2, 2, 2]]), [0.5], grid)
+    assert kernel(*args, selected=[True])[1].size == 0
+    assert kernel(*args, selected=[False])[1].tolist() == [0.5]
+    with pytest.raises(ValueError, match="boolean"):
+        kernel(*args, selected=[1])
