@@ -52,6 +52,7 @@ class ProviderSpec:
 _PROVIDERS: dict[str, ProviderSpec] = {}
 _BUILTIN_MODULES = {
     "deghost": "spine.model.full_chain.providers.deghost",
+    "diffusion": "spine.model.full_chain.providers.diffusion",
     "segmentation": "spine.model.full_chain.providers.segmentation",
     "fragmentation": "spine.model.full_chain.providers.fragmentation",
     "fragment_graph": "spine.model.full_chain.providers.materialization",
