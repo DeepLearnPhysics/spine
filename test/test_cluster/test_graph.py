@@ -207,3 +207,16 @@ def test_filter_invalid_nodes_bridges_tree_edges():
         filter_invalid_nodes(
             np.array([[0, 2], [1, 2], [2, 3]], dtype=np.int64), np.array([2])
         )
+
+
+def test_cached_edge_features_use_local_pair_indices():
+    """A cached index uses the second cluster's width even for unequal sizes."""
+    coords = np.array(
+        [[0, 0, 0], [1, 0, 0], [10, 0, 0], [1, 4, 0], [20, 0, 0]], dtype=np.float32
+    )
+    clusters = [np.array([0, 1]), np.array([2, 3, 4])]
+    edges = np.array([[0, 1]])
+    pairs = np.array([[0, 4], [4, 0]])
+    expected = get_cluster_edge_features(coords, clusters, edges)
+    actual = get_cluster_edge_features(coords, clusters, edges, pairs)
+    np.testing.assert_array_equal(actual, expected)

@@ -143,20 +143,20 @@ def _get_cluster_edge_features(
     for k in nb.prange(len(edge_index)):
         # Get the voxels in the clusters connected by the edge
         c1, c2 = edge_index[k]
-        x1 = data[clusts[c1]]
-        x2 = data[clusts[c2]]
+        first, second = clusts[c1], clusts[c2]
 
-        # Find the closest set point in each cluster
+        # A cached closest pair needs two voxel reads, regardless of cluster size.
         if closest_index is not None:
             imin = closest_index[c1, c2]
-            i1, i2 = imin // len(x2), imin % len(x2)
+            i1, i2 = imin // len(second), imin % len(second)
+        elif use_legacy_distance:
+            i1, i2, _ = sm.distance.closest_pair_legacy(
+                data[first], data[second], iterative
+            )
         else:
-            if use_legacy_distance:
-                i1, i2, _ = sm.distance.closest_pair_legacy(x1, x2, iterative)
-            else:
-                i1, i2, _ = sm.distance.closest_pair(x1, x2, iterative)
-        v1 = x1[i1, :]
-        v2 = x2[i2, :]
+            i1, i2, _ = sm.distance.closest_pair(data[first], data[second], iterative)
+        v1 = data[first[i1]]
+        v2 = data[second[i2]]
 
         # Displacement
         disp = v1 - v2
@@ -166,10 +166,14 @@ def _get_cluster_edge_features(
         if lend > 0:
             disp = disp / lend
 
-        # Outer product
-        outer = np.outer(disp, disp).flatten()
-
-        feats[k] = np.concatenate((v1, v2, disp, np.array([lend]), outer))
+        # Fill the fixed layout directly to avoid per-edge temporary arrays.
+        feats[k, 9] = lend
+        for i in range(3):
+            feats[k, i] = v1[i]
+            feats[k, 3 + i] = v2[i]
+            feats[k, 6 + i] = disp[i]
+            for j in range(3):
+                feats[k, 10 + 3 * i + j] = disp[i] * disp[j]
 
     return feats
 
