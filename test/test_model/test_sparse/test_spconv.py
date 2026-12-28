@@ -43,7 +43,19 @@ def _production_probe(path, device):
     )
     with torch.no_grad():
         output = model(TensorBatch(rows, counts=torch.tensor([3, 2])))
-    return {name: output[name].tensor for name in ("segmentation", "ppn_points")}
+    result = {name: output[name].tensor for name in ("segmentation", "ppn_points")}
+    # Compare every coarse prediction by site, allowing native within-event order.
+    for i, (coords, scores, masks) in enumerate(
+        zip(output["ppn_coords"], output["ppn_layers"], output["ppn_masks"])
+    ):
+        assert torch.equal(coords.data, coords.batch_coordinates)
+        order = sorted(
+            range(len(coords.data)), key=coords.data.cpu().tolist().__getitem__
+        )
+        result[f"sites_{i}"] = coords.data[order]
+        result[f"logits_{i}"] = scores.data[order]
+        result[f"masks_{i}"] = masks.data[order]
+    return result
 
 
 def _probe(path, device, training):

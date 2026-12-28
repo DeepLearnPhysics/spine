@@ -197,8 +197,10 @@ to remain ``float32`` for inputs and parameters.
   convolution weights use FP16 during execution. Training checkpoints
   include the gradient scaler alongside the FP32 model and optimizer state.
 
-Math flags are restored after each pass. Avoid concurrent calls with
-different policies in the same process.
+Math flags are restored after each pass. Use a fresh process for each
+spconv precision policy. The backend can reuse convolution algorithms
+selected during warm-up even after the TF32 setting changes. Avoid
+concurrent calls with different policies in the same process.
 
 Use a CUDA device for spconv training. The initial adapter targets 3D UResNet
 with odd submanifold kernels and paired stride-two encoder and decoder layers.

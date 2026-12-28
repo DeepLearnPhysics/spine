@@ -21,6 +21,7 @@ from spine.model.uresnet.ppn.ppn import (
     GhostMask,
     MergeConcat,
     PPNLoss,
+    _group_proposal_rows,
 )
 from spine.model.uresnet.ppn.vertex import VertexPPN, VertexPPNLoss
 from spine.utils.ppn import ppn_raw_schema
@@ -1568,3 +1569,20 @@ def test_ppn_matching_strict_boundary_and_no_grad(cap):
     assert positive.tolist() == [True, False, False]
     assert closest.tolist() == [7, -1, -1]
     assert not positive.requires_grad and not closest.requires_grad
+
+
+def test_group_proposal_rows_preserves_sites_and_gradients():
+    """Pack interleaved sites across an empty event without reordering ties."""
+    coords = torch.tensor([[2, 7, 0, 0], [0, 9, 0, 0], [2, 1, 0, 0], [0, 3, 0, 0]])
+    logits = torch.arange(8, dtype=torch.float32).view(4, 2).requires_grad_()
+    mask = torch.tensor([[True], [False], [False], [True]])
+    sites, scores, flags = _group_proposal_rows(coords, logits, mask)
+    packed = TensorBatch(
+        sites, counts=[2, 0, 2], has_batch_col=True, coord_cols=(1, 2, 3)
+    )
+    assert torch.equal(packed.batch_coordinates, sites)
+    assert sites[:, 1].tolist() == [9, 3, 7, 1]
+    assert flags.flatten().tolist() == [False, True, True, False]
+    torch.testing.assert_close(scores, logits[[1, 3, 0, 2]])
+    scores[:2].sum().backward()
+    assert logits.grad[:, 0].tolist() == [0, 1, 0, 1]
