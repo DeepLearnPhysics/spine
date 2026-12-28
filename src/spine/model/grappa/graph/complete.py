@@ -113,10 +113,10 @@ class CompleteGraph(GraphBase):
         edge_index = np.empty((2, np.sum(edge_counts)), dtype=np.int64)
         offset, index = 0, 0
         for count in counts:
-            for i in range(offset, offset + count):
-                for j in range(i + 1, offset + count):
-                    edge_index[0, index] = i
-                    edge_index[1, index] = j
+            for source in range(offset, offset + count):
+                for target in range(source + 1, offset + count):
+                    edge_index[0, index] = source
+                    edge_index[1, index] = target
                     index += 1
             offset += count
 

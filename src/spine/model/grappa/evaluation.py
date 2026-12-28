@@ -701,8 +701,8 @@ def _edge_softmax(logits):
     """Normalize independent edge rows in cache-sized blocks."""
     block = 16384
     scores = np.empty_like(logits)
-    for k in nb.prange((len(logits) + block - 1) // block):
-        start = k * block
+    for block_id in nb.prange((len(logits) + block - 1) // block):
+        start = block_id * block
         stop = min(start + block, len(logits))
         scores[start:stop] = sm.softmax(logits[start:stop], axis=1)
     return scores
