@@ -9,7 +9,6 @@ from math import sqrt
 from typing import Any, Union
 
 import torch
-from torch import nn
 
 try:
     import spconv.constants as constants
@@ -367,7 +366,7 @@ def features_at_coordinates(tensor: _Tensor, queries: torch.Tensor) -> torch.Ten
     values = features(tensor)
     rows = ids.new_full((len(ids),), len(coords))
     rows[ids[: len(coords)]] = torch.arange(len(coords), device=ids.device)
-    return nn.functional.pad(values, (0, 0, 0, 1))[rows[ids[len(coords) :]]]
+    return torch.nn.functional.pad(values, (0, 0, 0, 1))[rows[ids[len(coords) :]]]
 
 
 def _scalar(value: SpatialArg) -> int:
@@ -389,7 +388,7 @@ def _native_weight(kernel: torch.Tensor, size: int) -> torch.Tensor:
     )
 
 
-class _Convolution(nn.Module):
+class _Convolution(torch.nn.Module):
     """Retain ME kernel layout in model state and convert only for dispatch."""
 
     transpose = False
@@ -425,12 +424,14 @@ class _Convolution(nn.Module):
             )
         self.size, self.stride, self.out_channels = k, s, out_channels
         shape = (in_channels, out_channels)
-        self.kernel = nn.Parameter(torch.empty(shape if k == 1 else (k**3, *shape)))
-        self.bias = nn.Parameter(torch.empty(1, out_channels)) if bias else None
+        self.kernel = torch.nn.Parameter(
+            torch.empty(shape if k == 1 else (k**3, *shape))
+        )
+        self.bias = torch.nn.Parameter(torch.empty(1, out_channels)) if bias else None
         bound = 1 / sqrt(k**3 * (out_channels if self.transpose else in_channels))
-        nn.init.uniform_(self.kernel, -bound, bound)
+        torch.nn.init.uniform_(self.kernel, -bound, bound)
         if bias:
-            nn.init.uniform_(self.bias, -bound, bound)
+            torch.nn.init.uniform_(self.bias, -bound, bound)
         if k == 1:
             return
         if s == 1:
@@ -516,7 +517,7 @@ class _Inverse(_Convolution):
     transpose = True
 
 
-class _Network(nn.Module):
+class _Network(torch.nn.Module):
     """Store the spatial dimension expected by the frontend."""
 
     def __init__(self, dimension: int) -> None:
@@ -524,10 +525,12 @@ class _Network(nn.Module):
         self.D = dimension
 
 
-def _feature_layer(layer: type[nn.Module], name: str = "module") -> type[nn.Module]:
+def _feature_layer(
+    layer: type[torch.nn.Module], name: str = "module"
+) -> type[torch.nn.Module]:
     """Wrap a dense feature operation with its historical state key."""
 
-    class FeatureLayer(nn.Module):
+    class FeatureLayer(torch.nn.Module):
         """Apply a dense module to active rows."""
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -539,11 +542,11 @@ def _feature_layer(layer: type[nn.Module], name: str = "module") -> type[nn.Modu
             values = features(tensor)
             # Residual projections receive the same half features as convolutions.
             if (
-                isinstance(operation, nn.Linear)
+                isinstance(operation, torch.nn.Linear)
                 and values.dtype != operation.weight.dtype
             ):
                 bias = operation.bias
-                output = nn.functional.linear(
+                output = torch.nn.functional.linear(
                     values,
                     operation.weight.to(values.dtype),
                     None if bias is None else bias.to(values.dtype),
@@ -555,7 +558,7 @@ def _feature_layer(layer: type[nn.Module], name: str = "module") -> type[nn.Modu
     return FeatureLayer
 
 
-class _GlobalPool(nn.Module):
+class _GlobalPool(torch.nn.Module):
     """Reduce active rows independently for each occupied batch."""
 
     reduction = "mean"
@@ -588,7 +591,7 @@ class _GlobalMax(_GlobalPool):
     reduction = "amax"
 
 
-class _Broadcast(nn.Module):
+class _Broadcast(torch.nn.Module):
     """Gather pooled rows back onto the original map."""
 
     multiply = False
@@ -608,7 +611,7 @@ class _Multiply(_Broadcast):
     multiply = True
 
 
-class _Pruning(nn.Module):
+class _Pruning(torch.nn.Module):
     """Build a fresh map after removing masked sites."""
 
     def forward(self, tensor: _Tensor, mask: torch.Tensor) -> _Tensor:
@@ -624,7 +627,7 @@ class _Pruning(nn.Module):
         )
 
 
-class _MaxPool(nn.Module):
+class _MaxPool(torch.nn.Module):
     """Reduce disjoint windows on the signed lattice."""
 
     def __init__(
@@ -673,12 +676,12 @@ _MODULES = {
     "Network": _Network,
     "Convolution": _Convolution,
     "ConvolutionTranspose": _Inverse,
-    "Linear": _feature_layer(nn.Linear, "linear"),
-    "BatchNorm": _feature_layer(nn.BatchNorm1d, "bn"),
+    "Linear": _feature_layer(torch.nn.Linear, "linear"),
+    "BatchNorm": _feature_layer(torch.nn.BatchNorm1d, "bn"),
 }
 
 
-def module(operation: str) -> type[nn.Module]:
+def module(operation: str) -> type[torch.nn.Module]:
     """Resolve a frontend operation to its sparse implementation.
 
     Parameters
@@ -717,7 +720,7 @@ def module(operation: str) -> type[nn.Module]:
         raise ValueError(f"Unknown sparse operation {operation!r}.")
 
     # The frontend resolves all classes on import. Fail only when requested.
-    class Unsupported(nn.Module):
+    class Unsupported(torch.nn.Module):
         """Defer unsupported operations until model construction."""
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
