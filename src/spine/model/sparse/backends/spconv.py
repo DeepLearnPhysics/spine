@@ -713,7 +713,7 @@ def module(operation: str) -> type[torch.nn.Module]:
         "Softplus",
         "Dropout",
     }:
-        return _feature_layer(getattr(nn, operation))
+        return _feature_layer(getattr(torch.nn, operation))
 
     if operation not in {
         "ChannelwiseConvolution",
