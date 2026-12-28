@@ -476,31 +476,28 @@ class GraphSPICELoss(torch.nn.Module):
             device=edges.device,
         )
 
-        for node_index, edge_group in zip(
-            node_clusts.index_list,
-            edge_clusts.index_list,
-        ):
-            if not isinstance(node_index, torch.Tensor) or not isinstance(
-                edge_group, torch.Tensor
-            ):
+        for groups in (node_clusts, edge_clusts):
+            if not all(isinstance(index, torch.Tensor) for index in groups.index_list):
                 raise TypeError("Graph index groups must be PyTorch tensors.")
-            if len(edge_group) == 0:
-                continue
 
-            node_index = cast(torch.Tensor, node_index).long()
-            edge_group = cast(torch.Tensor, edge_group).long()
-            local_edges = edges[edge_group]
-            if torch.any(local_edges < 0) or torch.any(local_edges >= len(node_index)):
-                raise IndexError(
-                    "Graph edge endpoints fall outside their semantic node group."
-                )
+        # Resolve all local endpoints together to avoid synchronizing the
+        # device for every semantic group during bounds checking.
+        node_ids = cast(torch.Tensor, node_clusts.full_index).long()
+        edge_ids = cast(torch.Tensor, edge_clusts.full_index).long()
+        groups = cast(torch.Tensor, edge_clusts.index_ids)
+        sizes = torch.as_tensor(node_clusts.single_counts, device=edges.device)
+        offsets = sizes.cumsum(0) - sizes
+        local_edges = edges[edge_ids]
+        if torch.any((local_edges < 0) | (local_edges >= sizes[groups, None])):
+            raise IndexError(
+                "Graph edge endpoints fall outside their semantic node group."
+            )
 
-            node_cluster_ids = cluster_ids[node_index]
-            labels[edge_group] = (
-                node_cluster_ids[local_edges[:, 0]]
-                == node_cluster_ids[local_edges[:, 1]]
-            ).long()
-            labeled[edge_group] = True
+        endpoints = node_ids[local_edges + offsets[groups, None]]
+        labels[edge_ids] = (
+            cluster_ids[endpoints[:, 0]] == cluster_ids[endpoints[:, 1]]
+        ).long()
+        labeled[edge_ids] = True
 
         if not bool(torch.all(labeled)):
             raise ValueError("Graph edge groups do not cover every edge.")

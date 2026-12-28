@@ -18,6 +18,7 @@ from spine.data import IndexBatch, ObjectList, TensorBatch
 from spine.math.metrics import ari, eff, pur
 
 from .connected import ConnectedComponentClusterer
+from .kernel import BilinearKernel
 
 __all__ = ["ClusterGraphConstructor"]
 
@@ -106,6 +107,9 @@ class ClusterGraphConstructor:
                 "recognized. Must be one of 'knn' or 'radius'"
             )
 
+        # Bilinear scores are independent of the other edges in a graph.
+        self._batch_radius = name == "radius" and type(kernel_fn) is BilinearKernel
+
         # Initialize the cluster assignment class
         self.ccc = ConnectedComponentClusterer(min_size, orphan)
 
@@ -124,6 +128,11 @@ class ClusterGraphConstructor:
         clust_label : TensorBatch, optional
             (N) Target cluster index for each voxel.
         """
+        if self._batch_radius:
+            return self._build_radius_batch(
+                coords, features, seg_label.values, clust_label
+            )
+
         # Loop over the unique batch indices, build a list of graphs for each
         graph = defaultdict(list)
         edge_offset = 0
@@ -173,6 +182,62 @@ class ClusterGraphConstructor:
         graph["node_coords"] = coords
         graph["node_features"] = features
         graph["node_shapes"] = shape_labels
+
+        return graph
+
+    def _build_radius_batch(self, coords, features, shapes, labels):
+        """Group nodes by event and shape for a single radius search."""
+        device = coords.device
+        classes = torch.as_tensor(self.shapes, device=device)
+        num_groups = coords.batch_size * len(classes)
+
+        # Preserve voxel order within each group, including for capped searches.
+        nodes, columns = torch.where(shapes.tensor.reshape(-1, 1) == classes)
+        groups = coords.batch_ids[nodes] * len(classes) + columns
+        groups, order = groups.sort(stable=True)
+        nodes = nodes[order]
+        edges = self.graph_fn(coords.tensor[nodes], batch=groups)
+
+        # The public edge index is local to each group. Feature and label
+        # lookups use the corresponding rows in the original batch.
+        edge_groups = groups[edges[0]]
+        node_counts = torch.bincount(groups, minlength=num_groups)
+        edge_counts = torch.bincount(edge_groups, minlength=num_groups)
+        offsets = node_counts.cumsum(0) - node_counts
+        local_edges = edges.T - offsets[edge_groups, None]
+        source, target = nodes[edges]
+        # Bilinear backward can materialize one outer product per edge.
+        # Limit the temporary to 64 MiB for 32-channel FP32 embeddings.
+        scores = torch.cat(
+            [
+                self.kernel_fn(features.tensor[left], features.tensor[right])
+                for left, right in zip(source.split(16384), target.split(16384))
+            ]
+        ).flatten()
+
+        # Keep empty groups in both lists for connected component clustering.
+        counts = [len(classes)] * coords.batch_size
+        node_sizes, edge_sizes = torch.stack((node_counts, edge_counts)).tolist()
+        spans = np.asarray(edge_sizes).reshape(coords.batch_size, -1).sum(axis=1)
+        edge_ids = torch.arange(len(scores), device=device)
+        graph = {
+            "node_coords": coords,
+            "node_features": features,
+            "node_shapes": shapes,
+            "node_clusts": IndexBatch(
+                list(nodes.split(node_sizes)), coords.counts, counts, node_sizes
+            ),
+            "edge_clusts": IndexBatch(
+                list(edge_ids.split(edge_sizes)), spans, counts, edge_sizes
+            ),
+            "edge_index": TensorBatch(local_edges, spans),
+            "edge_shape": TensorBatch(classes[edge_groups % len(classes)], spans),
+            "edge_attr": TensorBatch(scores, spans),
+            "edge_prob": TensorBatch(torch.sigmoid(scores), spans),
+        }
+        if self.label_edges and labels is not None:
+            same = labels.tensor[source] == labels.tensor[target]
+            graph["edge_label"] = TensorBatch(same.long(), spans)
 
         return graph
 
