@@ -915,6 +915,40 @@ def _find_root(parents: np.ndarray, node: int) -> int:
 
 
 @nb.njit(cache=True)
+def _chebyshev_components(points: np.ndarray, eps: float) -> np.ndarray:
+    """Label components in first-voxel order without storing neighbor pairs."""
+    # Sweep along the widest axis. Beyond eps on that axis no later
+    # point can be a neighbor, regardless of the other coordinates.
+    spans = np.empty(3, dtype=np.float64)
+    for axis in range(3):
+        spans[axis] = points[:, axis].max() - points[:, axis].min()
+    axis = np.argmax(spans)
+    order = np.argsort(points[:, axis])
+    parents = np.arange(len(points))
+    for pos, i in enumerate(order):
+        for k in range(pos + 1, len(order)):
+            j = order[k]
+            if points[j, axis] - points[i, axis] > eps:
+                break
+            if chebyshev(points[i], points[j]) <= eps:
+                first = _find_root(parents, i)
+                second = _find_root(parents, j)
+                parents[max(first, second)] = min(first, second)
+
+    # Each root is the earliest original row of its component.
+    labels = np.empty_like(parents)
+    count = 0
+    for i in range(len(points)):
+        root = _find_root(parents, i)
+        if root == i:
+            labels[i] = count
+            count += 1
+        else:
+            labels[i] = labels[root]
+    return labels
+
+
+@nb.njit(cache=True)
 def union_find(
     edge_index: np.ndarray, count: int, return_inverse: bool = True
 ) -> tuple[np.ndarray, dict[int, np.ndarray]]:

@@ -176,16 +176,21 @@ def break_clusters(
     # Break labels
     break_labels = _break_clusters(coords, clusts, eps, metric_id, p)
 
-    # Offset individual broken labels to prevent overlap
-    labels = np.copy(labels)
+    return _offset_clusters(labels, clusts, break_labels)
+
+
+@nb.njit(cache=True)
+def _offset_clusters(labels, clusts, break_labels):
+    """Offset consecutive component IDs in the original cluster order."""
+    result = np.copy(labels)
     offset = np.max(labels) + 1
     for clust in clusts:
-        # Update IDs, offset
-        ids = break_labels[clust]
-        labels[clust] = offset + ids
-        offset += len(np.unique(ids))
+        if len(clust):
+            ids = break_labels[clust]
+            result[clust] = offset + ids
+            offset += int(np.max(ids)) + 1
 
-    return labels
+    return result
 
 
 @nb.njit(cache=True, parallel=True, nogil=True)

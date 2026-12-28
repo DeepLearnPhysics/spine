@@ -313,3 +313,16 @@ def test_union_find_handles_empty_graph():
 
     np.testing.assert_array_equal(labels, [])
     assert len(groups) == 0
+
+
+@pytest.mark.parametrize("eps", [0.0, 1.0, 1.1])
+def test_chebyshev_sweep_matches_pairwise_components(eps):
+    """Match reference IDs for unordered voxels, duplicates and exact cuts."""
+    rng = np.random.default_rng(42)
+    points = rng.integers(-6, 6, (192, 3)).astype(np.float32)
+    points[1:4] = points[0]
+    metric = METRICS["chebyshev"]
+    edges = radius_graph(points, eps, metric)
+    expected = connected_components(edges, len(points), directed=False)
+    actual = dbscan(points, eps, metric_id=metric)
+    np.testing.assert_array_equal(actual, expected)

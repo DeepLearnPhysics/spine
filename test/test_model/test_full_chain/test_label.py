@@ -548,3 +548,12 @@ def test_deghost_only_preserves_particle_table_and_retained_order():
     np.testing.assert_array_equal(result[0].particle_indexes, [1, 1])
     np.testing.assert_array_equal(result[0].pids, [4, 4])
     np.testing.assert_array_equal(labels[0].particle_indexes, [0, 1])
+
+
+def test_break_candidates_preserve_shape_id_and_voxel_order():
+    """Repeated IDs in different shape classes must remain independent."""
+    adapter = ClusterLabelAdapter(break_classes=(1, 0, 2))
+    labels = np.array([3, 0, -1, 3, 3, 0, 0])
+    shapes = np.array([1, 0, 1, 1, 0, 1, 0])
+    clusters = adapter._break_candidates(labels, shapes)
+    assert [index.tolist() for index in clusters] == [[5], [0, 3], [1, 6], [4]]

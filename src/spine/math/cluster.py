@@ -3,8 +3,8 @@
 import numba as nb
 import numpy as np
 
-from .distance import METRICS, get_metric_id
-from .graph import connected_components, radius_graph
+from .distance import CHEBYSHEV, METRICS, get_metric_id
+from .graph import _chebyshev_components, connected_components, radius_graph
 
 __all__ = ["DBSCAN", "dbscan"]
 
@@ -128,6 +128,11 @@ def dbscan(
         raise ValueError("Epsilon must be non-negative.")
     if min_samples <= 0:
         raise ValueError("Minimum number of samples must be positive.")
+
+    # When every voxel is a core point, a coordinate sweep can label
+    # large Chebyshev neighborhoods without allocating a pair matrix.
+    if min_samples == 1 and metric_id == CHEBYSHEV and len(x) >= 128:
+        return _chebyshev_components(x, eps)
 
     # Produce a radius graph
     edge_index = radius_graph(x, eps, metric_id, p)

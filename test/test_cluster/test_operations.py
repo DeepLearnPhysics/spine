@@ -492,3 +492,18 @@ def test_endpoint_features_reject_incomplete_pairs():
             False,
             5,
         )
+
+
+def test_break_large_instance_preserves_order_and_offsets():
+    """Large sparse and small dense instances share one cluster ID space."""
+    coords = np.zeros((2051, 3), dtype=np.float32)
+    coords[:, 0] = np.arange(len(coords))
+    coords[1024:, 0] += 10
+    labels = np.zeros(len(coords), dtype=np.float32)
+    labels[2048:] = [4, 4, -1]
+    clusts = [np.arange(2048), np.array([2048, 2049])]
+    result = break_clusters(coords, labels, clusts, 1.1, 4, 2.0)
+    np.testing.assert_array_equal(result[:1024], 5)
+    np.testing.assert_array_equal(result[1024:2048], 6)
+    np.testing.assert_array_equal(result[2048:], [7, 7, -1])
+    np.testing.assert_array_equal(labels[2048:], [4, 4, -1])
