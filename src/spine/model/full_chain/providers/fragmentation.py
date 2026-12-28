@@ -121,7 +121,11 @@ class FragmentationStage(ChainStage):
 
         # Downstream aggregation uses NumPy. Transfer the remapped voxel
         # indexes together to avoid a device synchronization per fragment.
-        if len(clusts.index_list) and not clusts.is_numpy and not filter_index.is_numpy:
+        if (
+            len(clusts.index_list) > 0
+            and not clusts.is_numpy
+            and not filter_index.is_numpy
+        ):
             mapped = index[clusts.full_index].cpu().numpy()
             sizes = np.asarray(clusts.single_counts)
             return IndexBatch(

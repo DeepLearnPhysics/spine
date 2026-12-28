@@ -169,7 +169,7 @@ def _pair_distances(voxels, clusts, edges, cuts, closest):
     bounds = np.zeros((len(points), 2, 3), dtype=voxels.dtype)
     for first_id in nb.prange(len(points)):
         x = points[first_id]
-        if len(x):
+        if len(x) > 0:
             start, end, _ = farthest_pair(x, True)
             seeds[first_id, 0] = start
             seeds[first_id, 1] = end
@@ -181,7 +181,7 @@ def _pair_distances(voxels, clusts, edges, cuts, closest):
     for edge_id in nb.prange(edges.shape[1]):
         first_id, second_id = edges[0, edge_id], edges[1, edge_id]
         limit = cuts[edge_id]
-        skip = limit <= 0 or not len(points[first_id]) or not len(points[second_id])
+        skip = limit <= 0 or len(points[first_id]) == 0 or len(points[second_id]) == 0
         for axis in range(3):
             if (
                 bounds[first_id, 0, axis] - bounds[second_id, 1, axis] > limit

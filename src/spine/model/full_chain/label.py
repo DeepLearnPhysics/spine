@@ -858,7 +858,7 @@ class ClusterLabelAdapter:
         for break_class in self.break_classes:
             # Keep ascending IDs and original voxel order within each ID.
             index = np.flatnonzero((shapes == break_class) & (labels >= 0))
-            if len(index):
+            if len(index) > 0:
                 index = index[np.argsort(labels[index], kind="stable")]
                 boundaries = np.flatnonzero(np.diff(labels[index])) + 1
                 clusters.extend(np.split(index, boundaries))
