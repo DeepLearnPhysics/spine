@@ -97,6 +97,7 @@ autodoc_mock_imports = [
     "torch_geometric",
     "torch_scatter",
     "torch_cluster",
+    "spconv",
     "MinkowskiEngine",
     "MinkowskiFunctional",
     "MinkowskiNonlinearity",

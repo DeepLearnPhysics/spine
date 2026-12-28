@@ -14,7 +14,19 @@ _BOUND_BACKEND: str | None = None
 
 
 def resolve_backend(requested: str | None = None) -> str:
-    """Resolve the explicit backend, an existing binding, or the environment."""
+    """Resolve the explicit backend, an existing binding, or the environment.
+
+    Parameters
+    ----------
+    requested : str, optional
+        Explicit engine name. If omitted, use the bound engine, then
+        SPINE_SPARSE_BACKEND, falling back to minkowski.
+
+    Returns
+    -------
+    str
+        Validated engine name for the current process.
+    """
     if requested is None:
         requested = _BOUND_BACKEND or os.getenv("SPINE_SPARSE_BACKEND", "minkowski")
     if requested not in ("minkowski", "spconv"):
@@ -30,7 +42,19 @@ def resolve_backend(requested: str | None = None) -> str:
 
 
 def bind_backend(requested: str | None = None) -> str:
-    """Bind the engine before the first model import in each worker process."""
+    """Bind the engine before the first model import in each worker process.
+
+    Parameters
+    ----------
+    requested : str, optional
+        Explicit engine name. If omitted, use the bound engine, then
+        SPINE_SPARSE_BACKEND, falling back to minkowski.
+
+    Returns
+    -------
+    str
+        Engine name bound to this worker.
+    """
     global _BOUND_BACKEND
     _BOUND_BACKEND = resolve_backend(requested)
     return _BOUND_BACKEND
@@ -39,7 +63,19 @@ def bind_backend(requested: str | None = None) -> str:
 def validate_precision(
     precision: str | None, backend: str, dtype: str, cuda: bool
 ) -> None:
-    """Reject unsupported combinations before loading weights or running kernels."""
+    """Reject unsupported combinations before loading weights or running kernels.
+
+    Parameters
+    ----------
+    precision : str or None
+        Compute policy (fp32, tf32 or fp16). None preserves current settings.
+    backend : str
+        Sparse engine selected for this worker.
+    dtype : str
+        Floating-point dtype for inputs and stored model parameters.
+    cuda : bool
+        Whether the worker will run on CUDA.
+    """
     if precision is None:
         return
     if precision not in ("fp32", "tf32", "fp16"):
@@ -58,6 +94,13 @@ def precision_scope(precision: str | None, backend: str) -> Iterator[None]:
 
     These flags are process-wide. Concurrent execution with different math
     policies in the same process is unsupported.
+
+    Parameters
+    ----------
+    precision : str or None
+        Compute policy (fp32, tf32 or fp16). None preserves current settings.
+    backend : str
+        Sparse engine selected for this worker.
     """
     if precision is None:
         yield
@@ -103,6 +146,11 @@ def enable_mixed_backbone(net: Any) -> None:
 
     The spconv adapter casts kernels to the feature dtype at execution time.
     No parameter is replaced, keeping optimizer state and checkpoints in FP32.
+
+    Parameters
+    ----------
+    net : torch.nn.Module
+        Network whose UResNet backbones receive feature conversion hooks.
     """
     from .cnn.uresnet_layers import UResNet
 

@@ -6,7 +6,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from math import sqrt
-from typing import Any
+from typing import Any, Union
 
 import torch
 from torch import nn
@@ -23,12 +23,18 @@ except ImportError as exc:
 # Preserve divisibility through six stride-two reductions, including
 # inputs whose lower corner has negative coordinates.
 _ALIGNMENT = 2**6
-SpatialArg = int | Sequence[int] | torch.Tensor
+SpatialArg = Union[int, Sequence[int], "torch.Tensor"]
 
 
 @contextmanager
 def tf32_scope(enabled: bool) -> Iterator[None]:
-    """Apply spconv's independent TF32 switch for the duration of a model pass."""
+    """Apply spconv's independent TF32 switch for the duration of a model pass.
+
+    Parameters
+    ----------
+    enabled : bool
+        Whether spconv may use TF32 during this pass.
+    """
     previous = constants.SPCONV_ALLOW_TF32
     try:
         constants.SPCONV_ALLOW_TF32 = enabled
@@ -205,34 +211,100 @@ def create_tensor(
 
 
 def concatenate(*tensors: _Tensor) -> _Tensor:
-    """Join feature columns after checking coordinate alignment."""
+    """Join feature columns after checking coordinate alignment.
+
+    Parameters
+    ----------
+    *tensors : _Tensor
+        Sparse inputs with identical coordinates and stride.
+
+    Returns
+    -------
+    _Tensor
+        Combined channels on the first input map.
+    """
     for other in tensors[1:]:
         tensors[0].check(other)
     return tensors[0].key.replace(torch.cat([features(t) for t in tensors], 1))
 
 
 def features(tensor: _Tensor) -> torch.Tensor:
-    """Return the active feature rows."""
+    """Return the active feature rows.
+
+    Parameters
+    ----------
+    tensor : _Tensor
+        Sparse tensor to inspect.
+
+    Returns
+    -------
+    torch.Tensor
+        Feature matrix with one row per active site.
+    """
     return tensor.native.features
 
 
 def coordinates(tensor: _Tensor) -> torch.Tensor:
-    """Return signed coordinates in the original lattice."""
+    """Return signed coordinates in the original lattice.
+
+    Parameters
+    ----------
+    tensor : _Tensor
+        Sparse tensor to inspect.
+
+    Returns
+    -------
+    torch.Tensor
+        Batch and spatial coordinates in feature row order.
+    """
     return tensor.key.coords
 
 
 def tensor_stride(tensor: _Tensor) -> tuple[int, ...]:
-    """Return spatial spacing for the current level."""
+    """Return spatial spacing for the current level.
+
+    Parameters
+    ----------
+    tensor : _Tensor
+        Sparse tensor to inspect.
+
+    Returns
+    -------
+    tuple of int
+        Lattice spacing along each spatial axis.
+    """
     return tensor.key.stride
 
 
 def coordinate_map_key(tensor: _Tensor) -> _Map:
-    """Return the map for this tensor."""
+    """Return the map for this tensor.
+
+    Parameters
+    ----------
+    tensor : _Tensor
+        Sparse tensor to inspect.
+
+    Returns
+    -------
+    _Map
+        Map used to replace features without rebuilding native indices.
+    """
     return tensor.key
 
 
 def coordinate_manager(tensor: _Tensor) -> _Map:
-    """Return the root map shared by a downsampling chain."""
+    """Return the root map shared by a downsampling chain.
+
+    Parameters
+    ----------
+    tensor : _Tensor
+        Sparse tensor to inspect.
+
+    Returns
+    -------
+    _Map
+        Root map of the encoder chain.
+    """
     key = tensor.key
     while key.parent is not None:
         key = key.parent
@@ -240,17 +312,52 @@ def coordinate_manager(tensor: _Tensor) -> _Map:
 
 
 def unique_index(tensor: _Tensor) -> torch.Tensor | None:
-    """Return the first input row for each unique site."""
+    """Return the first input row for each unique site.
+
+    Parameters
+    ----------
+    tensor : _Tensor
+        Sparse tensor to inspect.
+
+    Returns
+    -------
+    torch.Tensor or None
+        First input row per site, if input provenance is available.
+    """
     return tensor.unique
 
 
 def inverse_mapping(tensor: _Tensor) -> torch.Tensor | None:
-    """Return the unique site index for each input row."""
+    """Return the unique site index for each input row.
+
+    Parameters
+    ----------
+    tensor : _Tensor
+        Sparse tensor to inspect.
+
+    Returns
+    -------
+    torch.Tensor or None
+        Site index per input row, if input provenance is available.
+    """
     return tensor.inverse
 
 
 def features_at_coordinates(tensor: _Tensor, queries: torch.Tensor) -> torch.Tensor:
-    """Gather exact lattice sites, including repeated rows and missing queries."""
+    """Gather exact lattice sites, including repeated rows and missing queries.
+
+    Parameters
+    ----------
+    tensor : _Tensor
+        Sparse tensor to inspect.
+    queries : torch.Tensor
+        Rows of batch and integer spatial coordinates in output order.
+
+    Returns
+    -------
+    torch.Tensor
+        One feature row per query, with zeros for absent sites.
+    """
     coords = coordinates(tensor)
     if not torch.equal(queries, queries.floor()):
         raise NotImplementedError("spconv does not implement continuous interpolation.")
@@ -572,7 +679,18 @@ _MODULES = {
 
 
 def module(operation: str) -> type[nn.Module]:
-    """Resolve a frontend operation to its sparse implementation."""
+    """Resolve a frontend operation to its sparse implementation.
+
+    Parameters
+    ----------
+    operation : str
+        Backend-neutral layer name requested by the sparse frontend.
+
+    Returns
+    -------
+    type
+        Layer class for the requested operation.
+    """
     if operation in _MODULES:
         return _MODULES[operation]
     if operation in {
