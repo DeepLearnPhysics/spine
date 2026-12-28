@@ -467,3 +467,28 @@ def test_cluster_direction_and_dedx_edge_cases():
     )
     with pytest.raises(ValueError, match="three-dimensional"):
         cluster_dedx_dir(coords[:, :2], values, start[:2], start[:2])
+
+
+def test_empty_cluster_endpoint_features():
+    """Preserve the feature width when a batch has no clusters."""
+    from spine.cluster.direction import get_cluster_endpoint_features
+
+    feats = get_cluster_endpoint_features(
+        np.empty((0, 3)), np.empty(0), np.empty((0, 6)), [], 5, False, 5
+    )
+    assert feats.shape == (0, 8)
+
+
+def test_endpoint_features_reject_incomplete_pairs():
+    from spine.cluster.direction import get_cluster_endpoint_features
+
+    with pytest.raises(ValueError, match="two 3D endpoints"):
+        get_cluster_endpoint_features(
+            np.zeros((1, 3)),
+            np.zeros(1),
+            np.empty((1, 3)),
+            [np.array([0])],
+            5,
+            False,
+            5,
+        )

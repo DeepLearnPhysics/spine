@@ -24,6 +24,7 @@ __all__ = [
     "get_cluster_dedxs_batch",
     "get_cluster_directions",
     "get_cluster_directions_batch",
+    "get_cluster_endpoint_features",
 ]
 
 
@@ -472,3 +473,71 @@ def cluster_dedx_dir(
     dedx = energy / dx if dx > 0.0 else 0.0
 
     return dedx, energy, dx, spread, len(index)
+
+
+@numbafy(
+    cast_args=["coords", "values", "points"],
+    list_args=["clusts"],
+    keep_torch=True,
+    ref_arg="coords",
+)
+def get_cluster_endpoint_features(
+    coords: ArrayLike,
+    values: ArrayLike,
+    points: ArrayLike,
+    clusts: Sequence[ArrayLike],
+    dir_radius: float,
+    optimize: bool,
+    dedx_radius: float,
+) -> ArrayLike:
+    """Compute both endpoint directions and dE/dx values in one CPU pass.
+
+    Parameters
+    ----------
+    coords : ArrayLike
+        Three spatial coordinates per voxel.
+    values : ArrayLike
+        Deposited energy per voxel.
+    points : ArrayLike
+        Six start and end coordinates per cluster.
+    clusts : Sequence[ArrayLike]
+        Voxel indices per cluster.
+    dir_radius : float
+        Direction neighborhood radius.
+    optimize : bool
+        Whether to optimize the direction neighborhood.
+    dedx_radius : float
+        Energy-loss neighborhood radius.
+
+    Returns
+    -------
+    ArrayLike
+        Two direction vectors followed by two energy-loss estimates per row.
+    """
+    if points.shape != (len(clusts), 6) or coords.shape[1] != 3:
+        raise ValueError("Expected 3D voxels and two 3D endpoints per cluster.")
+    if not len(clusts):
+        return np.empty((0, 8), dtype=coords.dtype)
+    return _endpoint_features(
+        coords, values, points, clusts, dir_radius, optimize, dedx_radius
+    )
+
+
+@nb.njit(parallel=True, cache=True)
+def _endpoint_features(
+    coords, values, points, clusts, dir_radius, optimize, dedx_radius
+):
+    """Gather each cluster once and keep the original direction-first layout."""
+    features = np.empty((len(clusts), 8), dtype=coords.dtype)
+    for k in nb.prange(len(clusts)):
+        index = clusts[np.int64(k)]
+        voxels = coords[index]
+        charge = values[index]
+        for end in range(2):
+            start = 3 * end
+            point = points[k, start : start + 3]
+            features[k, start : start + 3] = cluster_direction(
+                voxels, point, dir_radius, optimize
+            )
+            features[k, 6 + end] = cluster_dedx(voxels, charge, point, dedx_radius)
+    return features
