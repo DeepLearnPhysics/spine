@@ -1132,19 +1132,16 @@ class PPNLoss(torch.nn.Module):
                 )
                 distance_matrix[invalid_particle_mask] = torch.inf
 
-            # Generate a positive mask for all particle voxels within some
-            # distance of their label points
-            positives = (distance_matrix < resolution).any(dim=0)
+            # Reduce distances once, retaining the first target in a tie.
+            if not len(label_points):
+                positives = torch.zeros(
+                    len(coords), dtype=torch.bool, device=coords.device
+                )
+                return positives, torch.full_like(positives, -1, dtype=torch.long)
 
-            # Assign the closest label point to each postive particle voxel
-            positive_indices = torch.where(positives)[0]
-            closest_indices = torch.full(
-                (len(coords),), -1, dtype=torch.long, device=coords.device
-            )
-            closest_indices[positive_indices] = offset + torch.argmin(
-                distance_matrix[:, positive_indices],
-                dim=0,
-            )
+            distances, indices = distance_matrix.min(dim=0)
+            positives = distances < resolution
+            closest_indices = torch.where(positives, indices + offset, -1)
 
             return positives, closest_indices
 
@@ -1324,7 +1321,11 @@ class PPNLoss(torch.nn.Module):
                 f"matching rows, got {loss_endpoints.shape[0]} and "
                 f"{coords_final.shape[0]}."
             )
-        ppn_label_points = ppn_label.coords.torch_tensor()
+
+        # Select coordinate columns once for the whole batch.
+        label_coords = ppn_label.coords
+        output_coords = ppn_output_coords.coords
+        ppn_label_points = label_coords.torch_tensor()
 
         # Align particle IDs to the unique final-resolution sparse sites. This
         # is a no-op for the usual one-row-per-coordinate input and resolves
@@ -1348,12 +1349,13 @@ class PPNLoss(torch.nn.Module):
                 aligned_part_labels,
                 coords_final.counts,
             )
+            particle_ids = ppn_label.feature("particle").values
 
         closest_list, positive_list = [], []
         offset = 0
         for batch_index in range(batch_size):
             # If there are no label points, there are no positive points
-            points_label = ppn_label.coords[batch_index]
+            points_label = label_coords[batch_index]
             if len(points_label) == 0:
                 positive = torch.zeros(
                     coords_final.counts[batch_index],
@@ -1371,10 +1373,10 @@ class PPNLoss(torch.nn.Module):
                 part_labels = aligned_part_labels[batch_index]
 
             # Assign positive/negative labels to each voxel in the image
-            points_entry = ppn_output_coords.coords[batch_index] + 0.5
+            points_entry = output_coords[batch_index] + 0.5
             point_particles = None
             if aligned_part_labels is not None:
-                point_particles = ppn_label.feature("particle").values[batch_index]
+                point_particles = particle_ids[batch_index]
             positive, closest = self.get_ppn_positives(
                 points_entry,
                 points_label,
@@ -1507,7 +1509,7 @@ class PPNLoss(torch.nn.Module):
             # Closest ppn point label (index) to given positive point
             closest_indices = closest_indices[pos_mask]
 
-            anchors = ppn_output_coords.coords.torch_tensor() + 0.5
+            anchors = output_coords.torch_tensor() + 0.5
             pixel_pos = offset_predictions + anchors
             pixel_logits = type_logits
 

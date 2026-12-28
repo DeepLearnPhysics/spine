@@ -1586,3 +1586,12 @@ def test_group_proposal_rows_preserves_sites_and_gradients():
     torch.testing.assert_close(scores, logits[[1, 3, 0, 2]])
     scores[:2].sum().backward()
     assert logits.grad[:, 0].tolist() == [0, 1, 0, 1]
+
+
+def test_ppn_matching_empty_targets():
+    """An event without targets has no valid matches."""
+    positive, closest = PPNLoss.get_ppn_positives(
+        torch.zeros(2, 3), torch.empty(0, 3), 1.0, 3
+    )
+    assert positive.tolist() == [False, False]
+    assert closest.tolist() == [-1, -1]
