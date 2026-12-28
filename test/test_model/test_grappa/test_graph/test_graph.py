@@ -235,3 +235,49 @@ def test_delaunay_generate_handles_only_singleton_graphs(graph_data) -> None:
     )
     assert edges.shape == (2, 0)
     assert counts.tolist() == [0, 0]
+
+
+@pytest.mark.parametrize("directed", [True, False])
+@pytest.mark.parametrize("cut", [0.0, 3.0, 3.5, [0.0, 4.0, 1.0]])
+def test_legacy_restricted_edges(graph_data, graph_clusters, directed, cut):
+    """Match the full distance matrix at and around a strict distance cut."""
+    from spine.data import TensorBatch
+    from spine.model.grappa.model import GrapPA
+
+    with pytest.warns(FutureWarning):
+        graph = CompleteGraph(
+            max_length=cut,
+            classes=[0, 1],
+            directed=directed,
+            dist_algorithm="recursive",
+        )
+    model = SimpleNamespace(graph_constructor=graph, graph_group_by=None)
+    shapes = TensorBatch(np.array([0, 1, 0]), graph_clusters.counts)
+    expected, _, pairs = graph(graph_data, graph_clusters, shapes)
+    actual, closest = GrapPA._make_edge_index(model, graph_data, graph_clusters, shapes)
+    np.testing.assert_array_equal(actual.index, expected.index)
+    np.testing.assert_array_equal(actual.counts, expected.counts)
+    i, j = expected.index
+    np.testing.assert_array_equal(closest[i, j], pairs[i, j])
+    if isinstance(cut, list):
+        with pytest.raises(ValueError, match="cluster classes"):
+            graph.restricted_edges(graph_data, graph_clusters, None, None)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_legacy_pairs_match_reference(dtype):
+    """Preserve seed order and ties on unequal, overlapping and distant sets."""
+    from spine.math.distance import closest_pair_legacy, farthest_pair
+    from spine.model.grappa.graph.complete import _legacy_pair
+
+    rng = np.random.default_rng(42)
+    for i in range(40):
+        a = rng.integers(0, 6, size=(1 + i % 11, 3)).astype(dtype)
+        b = rng.integers(0, 6, size=(1 + i % 7, 3)).astype(dtype)
+        if i == 39:
+            b += 50000
+        seeds = [np.array(farthest_pair(x, True)[:2]) for x in (a, b)]
+        actual = _legacy_pair(a, b, *seeds)
+        expected = closest_pair_legacy(a, b, True)
+        assert actual[:2] == expected[:2]
+        assert dtype(actual[2]) == dtype(expected[2])

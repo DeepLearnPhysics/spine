@@ -166,6 +166,17 @@ class GraphBase:
                 edge_index, edge_counts, dist_mat, classes
             )
 
+        graph = self._finalize(edge_index, edge_counts, clusts, groups)
+        return graph, dist_mat, closest_index
+
+    def _finalize(
+        self,
+        edge_index: np.ndarray,
+        edge_counts: np.ndarray,
+        clusts: IndexBatch,
+        groups: TensorBatch | None,
+    ) -> EdgeIndexBatch:
+        """Apply group restrictions, reciprocity and event edge limits."""
         # Disconnect nodes from separate groups, if specified
         if groups is not None:
             group_ids = groups.numpy_tensor()
@@ -197,10 +208,7 @@ class GraphBase:
             )
 
         # Get the offsets, initialize an EdgeIndexBatch object
-        spans = clusts.counts
-        edge_index = EdgeIndexBatch(edge_index, edge_counts, spans, self.directed)
-
-        return edge_index, dist_mat, closest_index
+        return EdgeIndexBatch(edge_index, edge_counts, clusts.counts, self.directed)
 
     def generate(
         self,

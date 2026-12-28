@@ -57,6 +57,7 @@ from .factories import (
     node_loss_factory,
 )
 from .graph.base import GraphBase
+from .graph.complete import CompleteGraph
 
 __all__ = ["GrapPA", "GrapPALoss"]
 
@@ -1247,6 +1248,17 @@ class GrapPA(torch.nn.Module):
         data_np = data.to_numpy()
         shapes_np = None if shapes is None else shapes.to_numpy()
         groups_np = None if groups is None else groups.to_numpy()
+
+        # Only the surviving edges need closest points. Keep the public
+        # graph constructor available for callers requesting all distances.
+        graph = self.graph_constructor
+        if (
+            isinstance(graph, CompleteGraph)
+            and graph.dist_legacy
+            and not graph.dist_centroid
+            and graph.max_length is not None
+        ):
+            return graph.restricted_edges(data_np, clusts, shapes_np, groups_np)
 
         # Initialize the input graph
         edge_index, _, closest_index = self.graph_constructor(
