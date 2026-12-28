@@ -317,8 +317,14 @@ class ClusterGraphConstructor:
                     clusts_b_s, counts_b_s = form_clusters(node_pred[b][index_b_s])
 
                     # Offset the cluster indexes appropriately, append
-                    for i, c in enumerate(clusts_b_s):
-                        clusts_b_s[i] = node_pred.edges[b] + index_b_s[c]
+                    if len(clusts_b_s) > 1 and isinstance(index_b_s, torch.Tensor):
+                        # Remap all fragments in one gather per shape.
+                        order = torch.cat(clusts_b_s)
+                        mapped = node_pred.edges[b] + index_b_s[order]
+                        clusts_b_s = mapped.split(counts_b_s.tolist())
+                    else:
+                        for i, c in enumerate(clusts_b_s):
+                            clusts_b_s[i] = node_pred.edges[b] + index_b_s[c]
 
                     # Append
                     clusts.extend(clusts_b_s)

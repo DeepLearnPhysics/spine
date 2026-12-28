@@ -2538,3 +2538,24 @@ def test_image_owned_task_rejects_duplicate_grappa_loss() -> None:
             },
             torch.nn.Module(),
         )
+
+
+def test_restore_fragment_indexes_in_batch():
+    """Restore ragged fragments across two events in the original order."""
+    filtered = IndexBatch(torch.tensor([0, 2, 4, 6, 8]), [5, 4], [3, 2])
+    fragments = IndexBatch(
+        [torch.tensor([2, 0]), torch.tensor([1]), torch.tensor([3, 4])],
+        [3, 2],
+        [2, 1],
+        [2, 1, 2],
+    )
+    for source, mapping in (
+        (fragments, filtered),
+        (fragments.to_numpy(), filtered.to_numpy()),
+    ):
+        result = FragmentationStage._restore_filtered_indexes(
+            source, mapping, filtered.spans
+        )
+        np.testing.assert_array_equal(result.full_index, [4, 0, 2, 6, 8])
+        np.testing.assert_array_equal(result.single_counts, [2, 1, 2])
+        np.testing.assert_array_equal(result.counts, [2, 1])

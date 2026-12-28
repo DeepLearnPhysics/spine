@@ -9,7 +9,8 @@ import numba as nb
 import numpy as np
 
 from .base import mode
-from .distance import cdist, get_metric_id
+from .distance import SQEUCLIDEAN, cdist, get_metric_id, sqeuclidean
+from .graph import bipartite_radius_graph
 
 __all__ = ["RadiusNeighborsClassifier", "KNeighborsClassifier"]
 
@@ -25,6 +26,43 @@ RNC_DTYPE = (
 KNC_DTYPE = (("k", nb.int64), ("metric_id", nb.int64), ("p", nb.float32))
 
 
+@nb.njit(cache=True)
+def _radius_votes(X, y, Xq, radius, metric_id, p):
+    """Vote on one generation of queries, retaining strict radius cuts."""
+    votes = np.full(len(Xq), -1, dtype=np.int64)
+    assigned = np.zeros(len(Xq), dtype=np.bool_)
+
+    # Amortize spatial indexing only for large Euclidean searches.
+    if metric_id == SQEUCLIDEAN and len(Xq) * len(X) >= 1_000_000:
+        pairs = bipartite_radius_graph(Xq, X, radius, metric_id, p)
+
+        # Pairs are grouped by query. The radius graph includes points
+        # exactly on the boundary, whereas the classifier excludes them.
+        start = 0
+        while start < len(pairs):
+            query = pairs[start, 0]
+            stop = start
+            while stop < len(pairs) and pairs[stop, 0] == query:
+                stop += 1
+            neighbors = pairs[start:stop, 1]
+            keep = np.empty(len(neighbors), dtype=np.bool_)
+            for i, index in enumerate(neighbors):
+                keep[i] = sqeuclidean(Xq[query], X[index]) < radius
+            if np.any(keep):
+                votes[query] = mode(y[neighbors[keep]])
+                assigned[query] = True
+            start = stop
+    else:
+        mask = cdist(Xq, X, metric_id=metric_id, p=p) < radius
+        for i in range(len(Xq)):
+            index = np.where(mask[i])[0]
+            if len(index):
+                votes[i] = mode(y[index])
+                assigned[i] = True
+
+    return votes, assigned
+
+
 @nb.experimental.jitclass(spec=RNC_DTYPE)  # type: ignore[call-arg]
 class RadiusNeighborsClassifier:
     """Class which assigns labels to points based on radial neighborhood
@@ -36,9 +74,6 @@ class RadiusNeighborsClassifier:
 
     If there are no labeled points in the neighborhood of a query point, a
     label of -1 is assigned to the query point.
-
-    Currently this is bruteforced with cdist, but in the future this is
-    intended to be used with a KDTree backend for quicker query.
 
     Attributes
     ----------
@@ -112,24 +147,10 @@ class RadiusNeighborsClassifier:
         labels = np.empty(num_query, dtype=np.int64)
         orphan_index = np.arange(num_query, dtype=np.int64)
         while num_query > 0:
-            # Start by computing the distance between the query and reference
-            dists = cdist(Xq, X, metric_id=self.metric_id, p=self.p)
-
-            # Fetch the mask of reference points closer than some radius
-            mask = dists < self.radius
-
-            # Loop over query points
-            assigned = np.zeros(num_query, dtype=np.bool_)
-            for i in range(num_query):
-                # Find the set of points within the predefined radius
-                index = np.where(mask[i])[0]
-
-                # Use the mode to define the label
-                if len(index):
-                    labels[orphan_index[i]] = mode(y[index])
-                    assigned[i] = True
-                else:
-                    labels[orphan_index[i]] = -1
+            votes, assigned = _radius_votes(
+                X, y, Xq, self.radius, self.metric_id, self.p
+            )
+            labels[orphan_index] = votes
 
             # If the number of orphans is unchanged, break
             orphan_update = np.where(~assigned)[0]
