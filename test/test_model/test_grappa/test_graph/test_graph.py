@@ -281,3 +281,10 @@ def test_legacy_pairs_match_reference(dtype):
         expected = closest_pair_legacy(a, b, True)
         assert actual[:2] == expected[:2]
         assert dtype(actual[2]) == dtype(expected[2])
+
+
+def test_complete_graph_skips_empty_and_singleton_events():
+    """Edge order stays row-major with global offsets across empty entries."""
+    edges, counts = CompleteGraph._generate(np.array([1, 3, 0, 2]))
+    np.testing.assert_array_equal(edges, [[1, 1, 2, 4], [2, 3, 3, 5]])
+    np.testing.assert_array_equal(counts, [0, 3, 0, 1])

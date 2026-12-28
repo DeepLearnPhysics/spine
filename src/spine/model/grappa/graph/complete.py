@@ -108,24 +108,17 @@ class CompleteGraph(GraphBase):
     @staticmethod
     @nb.njit(cache=True)
     def _generate(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        # Loop over the batches, define the adjacency matrix for each
+        # Emit the strict upper triangle directly in row-major order.
         edge_counts = counts * (counts - 1) // 2
-        num_edges = np.sum(edge_counts)
-        edge_index = np.empty((2, num_edges), dtype=np.int64)
+        edge_index = np.empty((2, np.sum(edge_counts)), dtype=np.int64)
         offset, index = 0, 0
-        for batch_id in range(len(counts)):
-            # Build a list of edges
-            node_count = counts[batch_id]
-            adj_mat = np.triu(
-                np.ones((node_count, node_count)),
-                k=1,
-            )
-            edges = np.vstack(np.where(adj_mat))
-            num_edges_b = edges.shape[1]
-
-            edge_index[:, index : index + num_edges_b] = offset + edges
-            index += num_edges_b
-            offset += node_count
+        for count in counts:
+            for i in range(offset, offset + count):
+                for j in range(i + 1, offset + count):
+                    edge_index[0, index] = i
+                    edge_index[1, index] = j
+                    index += 1
+            offset += count
 
         return edge_index, edge_counts
 

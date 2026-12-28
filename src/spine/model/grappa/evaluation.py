@@ -696,6 +696,18 @@ def edge_assignment_score(
     return _score_graph(edge_index, edge_pred, num_nodes, track_node, True)
 
 
+@nb.njit(cache=True, parallel=True)
+def _edge_softmax(logits):
+    """Normalize independent edge rows in cache-sized blocks."""
+    block = 16384
+    scores = np.empty_like(logits)
+    for k in nb.prange((len(logits) + block - 1) // block):
+        start = k * block
+        stop = min(start + block, len(logits))
+        scores[start:stop] = sm.softmax(logits[start:stop], axis=1)
+    return scores
+
+
 @nb.njit(cache=True)
 def _score_graph(edge_index, edge_pred, num_nodes, track_node, compute_score):
     """Compute group assignments and optionally the absolute graph score."""
@@ -712,7 +724,10 @@ def _score_graph(edge_index, edge_pred, num_nodes, track_node, compute_score):
     adj_mat = adjacency_matrix(edge_index, num_nodes)
 
     # Interpret the softmax score as a dense adjacency matrix probability
-    edge_scores = sm.softmax(edge_pred, axis=1)
+    if len(edge_pred) >= 32768:
+        edge_scores = _edge_softmax(edge_pred)
+    else:
+        edge_scores = sm.softmax(edge_pred, axis=1)
     pred_adj = np.eye(num_nodes, dtype=edge_pred.dtype)
     for k, (i, j) in enumerate(edge_index):
         pred_adj[i, j] = edge_scores[k, 1]

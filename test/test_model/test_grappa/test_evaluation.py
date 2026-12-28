@@ -167,3 +167,14 @@ def test_group_only_matches_scored_batch():
     actual = node_assignment_score_batch(edges, logits, counts, tracks)
     np.testing.assert_array_equal(actual.numpy_tensor(), groups.numpy_tensor())
     assert scores[0] != 0 and scores[1] == 0
+
+
+def test_large_graph_scores_include_partial_block():
+    """The last edge in a partial block can still cause a merge."""
+    edges = np.tile(np.array([[0, 1]]), (32769, 1))
+    logits = np.tile(np.array([[3.0, 0.0]], dtype=np.float32), (len(edges), 1))
+    edges[-1] = [1, 2]
+    logits[-1] = [0.0, 3.0]
+    selected, groups, _ = edge_assignment_score(edges, logits, 3)
+    np.testing.assert_array_equal(selected, [[1, 2]])
+    np.testing.assert_array_equal(groups, [0, 1, 1])
