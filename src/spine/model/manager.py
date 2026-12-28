@@ -1355,6 +1355,7 @@ class ModelManager:
             scale = self.scaler.get_scale()
             self.scaler.step(self.optimizer)
             self.scaler.update()
+
             # An overflow bypasses both the parameter and scheduler updates.
             if self.scaler.get_scale() < scale:
                 logger.warning(

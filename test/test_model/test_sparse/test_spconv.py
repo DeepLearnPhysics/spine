@@ -44,6 +44,7 @@ def _production_probe(path, device):
     with torch.no_grad():
         output = model(TensorBatch(rows, counts=torch.tensor([3, 2])))
     result = {name: output[name].tensor for name in ("segmentation", "ppn_points")}
+
     # Compare every coarse prediction by site, allowing native within-event order.
     for i, (coords, scores, masks) in enumerate(
         zip(output["ppn_coords"], output["ppn_layers"], output["ppn_masks"])
@@ -76,6 +77,7 @@ def _probe(path, device, training):
         )
     torch.save(model.state_dict(), path)
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+
     # Include every offset, a disconnected site, negative coordinates and a batch gap.
     coords = torch.cartesian_prod(torch.tensor([0, 2]), *[torch.arange(-1, 2)] * 3)
     coords = torch.cat((coords, torch.tensor([[2, 5, 7, 9]]))).int()

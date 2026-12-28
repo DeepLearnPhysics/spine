@@ -199,6 +199,7 @@ def create_tensor(
     stride = coords.new_tensor(tensor_stride)
     xyz = coords[:, 1:]
     sites = xyz // stride
+
     # Encode signed lattice coordinates as nonnegative native indices.
     lo = sites.amin(0) // _ALIGNMENT * _ALIGNMENT
     indices = torch.cat((coords[:, :1], sites - lo), 1).int()
@@ -444,6 +445,7 @@ class _Convolution(torch.nn.Module):
             self.op = sp.SparseConv3d(
                 *shape, k, stride=s, indice_key="down", bias=False
             )
+
         # Only the canonical parameter participates in serialization and Adam.
         self.op.register_parameter("weight", None)
 
@@ -467,6 +469,7 @@ class _Convolution(torch.nn.Module):
                 raise NotImplementedError(
                     "Exceeded the supported spconv downsampling depth."
                 )
+
             # Each level owns its own inverse pair. Keep the parent for the decoder.
             native = sp.SparseConvTensor(
                 native.features,
@@ -496,6 +499,7 @@ class _Convolution(torch.nn.Module):
         key = tensor.key
         if tensor.D != 3:
             raise ValueError("spconv 3D convolution expects three spatial dimensions.")
+
         # Match the activation dtype without replacing the optimizer parameter.
         kernel = self.kernel.to(dtype=tensor.F.dtype)
         if self.size == 1:
@@ -540,6 +544,7 @@ def _feature_layer(
         def forward(self, tensor: _Tensor) -> _Tensor:
             operation = getattr(self, name)
             values = features(tensor)
+
             # Residual projections receive the same half features as convolutions.
             if (
                 isinstance(operation, torch.nn.Linear)

@@ -340,6 +340,7 @@ class PointProposalDecoder(sparse.Network, Generic[ProposalOutputT]):
                 scores_prob = sparse.softmax(scores, dim=1)
                 probability_tensors.append(scores_prob)
                 foreground = scores_prob.features[:, 1:] > task.score_threshold
+
                 # The final plane retains input order for point regression.
                 # Keep the sparse probabilities in native order for gating.
                 coordinates, logits = scores.coordinates, scores.features
