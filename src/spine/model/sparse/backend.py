@@ -8,10 +8,11 @@ calling this registry or importing a backend directly.
 from __future__ import annotations
 
 import importlib
-import os
 from typing import Any
 
-_BACKEND_NAME = os.getenv("SPINE_SPARSE_BACKEND", "minkowski")
+from ..execution import bind_backend
+
+_BACKEND_NAME = bind_backend()
 _ADAPTER: Any = None
 
 
@@ -21,7 +22,7 @@ def name() -> str:
     Returns
     -------
     str
-        Backend name selected by ``SPINE_SPARSE_BACKEND``. The default is
+        Backend name selected by configuration or ``SPINE_SPARSE_BACKEND``. The default is
         ``"minkowski"``.
     """
     return _BACKEND_NAME

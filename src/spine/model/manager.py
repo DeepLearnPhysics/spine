@@ -32,21 +32,21 @@ from .checkpoint import (
     save_checkpoint,
 )
 from .common.gradient import GradientTracker
+from .execution import (
+    bind_backend,
+    enable_mixed_backbone,
+    precision_scope,
+    validate_precision,
+)
 from .factories import model_factory
-
-
-def _optimizer_backend(model: Any) -> str:
-    """Identify non-default sparse layers without importing optional engines."""
-    if isinstance(model, torch.nn.Module):
-        for layer in model.modules():
-            name = getattr(layer, "sparse_backend", None)
-            if isinstance(name, str):
-                return name
-    return "minkowski"
 
 
 class ModelManager:
     """Groups all relevant functions to construct a model and its loss."""
+
+    precision: str | None = None
+    sparse_backend: str = "minkowski"
+    scaler: Any = None
 
     def __init__(
         self,
@@ -66,6 +66,8 @@ class ModelManager:
         find_unused_parameters: bool = False,
         iter_per_epoch: int | None = None,
         provider: str | None = None,
+        sparse_backend: str | None = None,
+        precision: str | None = None,
     ) -> None:
         """Process the model configuration.
 
@@ -75,6 +77,10 @@ class ModelManager:
             Deprecated alias for `provider`.
         provider : str, optional
             Model implementation registered in spine.model.factories.
+        sparse_backend : str, optional
+            Process-wide sparse implementation to bind before model discovery.
+        precision : str, optional
+            Model compute policy, independent of input and parameter dtype.
         modules : dict
             Dictionary of modules that make up the model. Top-level blocks
             ending in ``_loss`` are passed only to the loss constructor.
@@ -190,6 +196,18 @@ class ModelManager:
         network_modules = self.select_network_modules(model_modules)
 
         # Initialize the model network and loss functions
+        self.sparse_backend = bind_backend(sparse_backend)
+        self.precision = precision
+        validate_precision(
+            precision, self.sparse_backend, dtype, self.device_id is not None
+        )
+        if precision == "tf32" and torch.cuda.get_device_capability()[0] < 8:
+            raise ValueError("TF32 requires an Ampere or newer CUDA GPU.")
+        logger.info(
+            "Sparse backend: %s, precision: %s",
+            self.sparse_backend,
+            precision or "default",
+        )
         net_cls, loss_cls = model_factory(name)
         try:
             self.net = net_cls(**network_modules)
@@ -208,6 +226,11 @@ class ModelManager:
             except Exception as err:
                 msg = f"Failed to instantiate {loss_cls}"
                 raise type(err)(f"{err}\n{msg}")
+
+        if precision == "fp16":
+            enable_mixed_backbone(self.net)
+            if self.train:
+                self.scaler = torch.amp.GradScaler("cuda", init_scale=512)
 
         # If requested, initialize the training process
         if train is not None:
@@ -826,7 +849,7 @@ class ModelManager:
                 and "optimizer" in checkpoint
             ):
                 saved = checkpoint.get("sparse_backend", "minkowski")
-                current = _optimizer_backend(net)
+                current = self.sparse_backend
                 if saved != current:
                     raise ValueError(
                         f"Cannot resume optimizer state from {saved} on {current}. "
@@ -1109,6 +1132,8 @@ class ModelManager:
                     )
                 else:
                     self.optimizer.load_state_dict(checkpoint["optimizer"])
+                    if self.scaler is not None and "grad_scaler" in checkpoint:
+                        self.scaler.load_state_dict(checkpoint["grad_scaler"])
 
                     lr_scheduler = getattr(self, "lr_scheduler", None)
                     if lr_scheduler is not None:
@@ -1259,8 +1284,10 @@ class ModelManager:
         input_dict, loss_dict = self.prepare_data(data)
 
         # If in train mode, record the gradients for backward step
-        with torch.set_grad_enabled(self.train):
-
+        with (
+            torch.set_grad_enabled(self.train),
+            precision_scope(self.precision, self.sparse_backend),
+        ):
             # Apply the model forward
             result = self.net(**input_dict)
 
@@ -1304,7 +1331,12 @@ class ModelManager:
             )
 
         # Run the model backward
-        loss.backward()
+        with precision_scope(self.precision, self.sparse_backend):
+            if self.scaler is None:
+                loss.backward()
+            else:
+                self.scaler.scale(loss).backward()
+                self.scaler.unscale_(self.optimizer)
 
         # Read synchronized gradients before the optimizer can modify them.
         gradient_metrics: dict[str, float | int] = {}
@@ -1317,7 +1349,19 @@ class ModelManager:
             gradient_metrics = tracker.collect(iteration)
 
         # Step the optimizer
-        self.optimizer.step()
+        if self.scaler is None:
+            self.optimizer.step()
+        else:
+            scale = self.scaler.get_scale()
+            self.scaler.step(self.optimizer)
+            self.scaler.update()
+            # An overflow bypasses both the parameter and scheduler updates.
+            if self.scaler.get_scale() < scale:
+                logger.warning(
+                    "Skipped optimizer update at iteration %s due to FP16 overflow.",
+                    iteration,
+                )
+                return gradient_metrics
 
         # Per-update schedules advance immediately after the optimizer.
         self.step_scheduler("step")
@@ -1498,9 +1542,12 @@ class ModelManager:
             "optimizer": self.optimizer.state_dict(),
         }
 
-        backend = _optimizer_backend(model)
-        if backend != "minkowski":
-            checkpoint["sparse_backend"] = backend
+        if self.sparse_backend != "minkowski":
+            checkpoint["sparse_backend"] = self.sparse_backend
+        if self.precision is not None:
+            checkpoint["precision"] = self.precision
+        if self.scaler is not None:
+            checkpoint["grad_scaler"] = self.scaler.state_dict()
 
         # Parameter-free objectives deliberately add no checkpoint field,
         # retaining compatibility with existing sum/fixed checkpoints.

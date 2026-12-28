@@ -17,11 +17,14 @@ def test_sparse_api_does_not_expose_backend_names():
     assert not any(name.startswith("Minkowski") for name in dir(sparse))
 
 
-def test_backend_import_is_isolated_to_adapter():
+@pytest.mark.parametrize(
+    "engine,adapter_name", [("MinkowskiEngine", "minkowski"), ("spconv", "spconv")]
+)
+def test_backend_import_is_isolated_to_adapter(engine, adapter_name):
     """The selected engine may only be imported by its backend adapter."""
     repository = Path(__file__).resolve().parents[3]
     model_root = repository / "src" / "spine" / "model"
-    adapter = model_root / "sparse" / "backends" / "minkowski.py"
+    adapter = model_root / "sparse" / "backends" / f"{adapter_name}.py"
 
     for path in model_root.rglob("*.py"):
         if path == adapter:
@@ -34,7 +37,7 @@ def test_backend_import_is_isolated_to_adapter():
                 names = {node.module or ""}
             else:
                 continue
-            assert "MinkowskiEngine" not in names, path
+            assert engine not in {name.split(".")[0] for name in names}, path
 
 
 def test_default_backend_implements_public_operations():

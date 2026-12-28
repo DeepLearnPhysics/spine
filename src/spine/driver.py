@@ -38,6 +38,7 @@ from .io import IOManager
 from .logging import LogManager, configure_rank_logging, logger
 from .math import seed as numba_seed
 from .model import ModelManager, ValidationManager
+from .model.execution import resolve_backend, validate_precision
 from .model.validation import ValidationInterrupted
 from .post import PostManager
 from .utils.conditional import TORCH_AVAILABLE, torch
@@ -412,6 +413,8 @@ class Driver:
         tensorboard: bool | Mapping[str, Any] | None = None,
         graceful_stop_file: str | None = None,
         cuda_cache: Mapping[str, Any] | None = None,
+        sparse_backend: str | None = None,
+        precision: str | None = None,
     ) -> None:
         """Initialize the driver state derived from the ``base`` block.
 
@@ -423,6 +426,12 @@ class Driver:
             Number of visible accelerator devices available to the run.
         dtype : str, default 'float32'
             Floating-point dtype used by the model and numerical I/O paths.
+        sparse_backend : str, optional
+            Sparse engine selected before model import. Defaults to the
+            environment setting or MinkowskiEngine.
+        precision : str, optional
+            Compute policy, one of fp32, tf32 or mixed fp16. Omit to keep
+            the existing math settings.
         log_dir : str, default 'logs'
             Directory where CSV logs should be written.
         prefix_log : bool, default False
@@ -513,6 +522,9 @@ class Driver:
 
         # Store general parameters
         self.dtype = dtype
+        self.sparse_backend = resolve_backend(sparse_backend)
+        self.precision = precision
+        validate_precision(precision, self.sparse_backend, dtype, world_size > 0)
         self.log_dir = log_dir
         self.prefix_log = prefix_log
         self.overwrite_log = overwrite_log
@@ -615,6 +627,8 @@ class Driver:
 
         self.model = ModelManager(
             **model,
+            sparse_backend=getattr(self, "sparse_backend", None),
+            precision=getattr(self, "precision", None),
             train=dict(train) if train is not None else None,
             dtype=self.dtype,
             rank=self.rank,

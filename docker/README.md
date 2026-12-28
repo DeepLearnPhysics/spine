@@ -12,7 +12,8 @@ The recommended way to run SPINE is to use the image published for each SPINE re
 - **Size**: ~5.7 GB as a pulled Apptainer/Singularity `.sif` image
 - **Includes**: 
   - PyTorch 2.5.1 (CUDA 12.1)
-  - MinkowskiEngine (4D sparse convolutions)
+  - MinkowskiEngine (default sparse backend)
+  - spconv-cu124 2.3.8 with cumm-cu124 0.7.11 (experimental 3D CUDA backend)
   - torch-geometric ecosystem (torch-scatter, torch-cluster, torch-geometric)
   - ROOT 6.30+ and LArCV2 2.3.4
   - OpT0Finder v1.0.0 for likelihood-based SBND/ICARUS flash matching

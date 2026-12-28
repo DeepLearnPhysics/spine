@@ -2047,7 +2047,6 @@ def test_cross_backend_resume_requires_weights_only(tmp_path, source, target):
     """Reject incompatible optimizer restores before mutating any parameters."""
     path = tmp_path / "weights.ckpt"
     net = torch.nn.Linear(1, 1)
-    net.sparse_backend = target
     initial = net.weight.detach().clone()
     checkpoint = {
         "state_dict": {"weight": initial + 1, "bias": net.bias},
@@ -2065,9 +2064,29 @@ def test_cross_backend_resume_requires_weights_only(tmp_path, source, target):
         restore_optimizer=True,
         resume_training=True,
     )
+    manager.sparse_backend = target
     with pytest.raises(ValueError, match="resume: false"):
         manager.load_weights(str(path))
     torch.testing.assert_close(net.weight, initial)
     manager.restore_optimizer = manager.resume_training = False
     manager.load_weights(str(path))
     torch.testing.assert_close(net.weight, initial + 1)
+
+
+def test_overflow_skips_scheduler_and_optimizer():
+    """An infinite scaled gradient must leave weights and schedule untouched."""
+    net = torch.nn.Linear(1, 1)
+    optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1)
+    manager = make_bare_manager(
+        net=net,
+        optimizer=optimizer,
+        lr_scheduler=scheduler,
+        scaler=torch.amp.GradScaler("cpu", init_scale=512),
+    )
+    initial = net.weight.detach().clone()
+    epoch = scheduler.last_epoch
+    manager.backward(net.weight.sum() * float("inf"), iteration=0)
+    torch.testing.assert_close(net.weight, initial)
+    assert scheduler.last_epoch == epoch
+    assert manager.scaler.get_scale() == 256

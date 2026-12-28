@@ -162,3 +162,39 @@ def test_spconv_kernel_offsets(size):
 
 if __name__ == "__main__":
     _probe(Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "cuda")
+
+
+def test_mixed_projection():
+    """FP16 residual projections must update FP32 parameters."""
+    pytest.importorskip("spconv")
+    from spine.model.sparse.backends import spconv
+
+    layer = spconv.module("Linear")(2, 3)
+    x = spconv.create_tensor(
+        features=torch.ones(2, 2, dtype=torch.float16),
+        coordinates=torch.tensor([[0, 0, 0, 0], [0, 1, 1, 1]]),
+    )
+    result = layer(x)
+    assert result.F.dtype == torch.float16
+    result.F.sum().backward()
+    for param in layer.parameters():
+        assert param.dtype == torch.float32
+        torch.testing.assert_close(param.grad, torch.full_like(param, 2))
+
+
+def test_spconv_site_lookup():
+    """Preserve duplicate mappings, signed coordinates and missing rows."""
+    pytest.importorskip("spconv")
+    from spine.model.sparse.backends import spconv
+
+    sites = torch.tensor([[2, 1, 2, 3], [0, -3, 1, 0], [2, 1, 2, 3]])
+    x = spconv.create_tensor(
+        features=torch.tensor([[1.0], [2.0], [5.0]]), coordinates=sites
+    )
+    assert x.inverse.tolist() == [0, 1, 0]
+    queries = torch.cat([sites, torch.zeros(1, 4, dtype=torch.long)])
+    assert spconv.features_at_coordinates(x, queries).flatten().tolist() == [6, 2, 6, 0]
+    pooled = spconv.module("GlobalSumPooling")()(x)
+    torch.testing.assert_close(spconv.module("Broadcast")()(x, pooled).F, x.F)
+    with pytest.raises(NotImplementedError):
+        spconv.module("InstanceNorm")(1)
