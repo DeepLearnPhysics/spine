@@ -148,3 +148,22 @@ def test_score_assignment_purity_and_metrics():
     )
     assert voxel_efficiency_bipartite(clusts, truth, prediction, [0, 2]) == 1.0
     assert voxel_efficiency_bipartite(clusts, truth, prediction, [0, 1, 2]) == 1.0
+
+
+def test_group_only_matches_scored_batch():
+    """Preserve group IDs across an empty event and track constraints."""
+    from spine.model.grappa.evaluation import (
+        edge_assignment_score_batch,
+        node_assignment_score_batch,
+    )
+
+    counts = np.array([3, 0, 2])
+    edges = EdgeIndexBatch(
+        np.array([[0, 1, 3], [1, 2, 4]]), counts=[2, 0, 1], spans=counts, directed=True
+    )
+    logits = TensorBatch(np.array([[0.0, 4.0], [2.0, 0.0], [0.0, 2.0]]), [2, 0, 1])
+    tracks = TensorBatch(np.array([True, False, True, False, False]), counts)
+    _, groups, scores = edge_assignment_score_batch(edges, logits, counts, tracks)
+    actual = node_assignment_score_batch(edges, logits, counts, tracks)
+    np.testing.assert_array_equal(actual.numpy_tensor(), groups.numpy_tensor())
+    assert scores[0] != 0 and scores[1] == 0

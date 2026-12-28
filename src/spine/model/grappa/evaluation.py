@@ -175,6 +175,11 @@ def edge_assignment_score_batch(
     np.ndarray
         (B) Score of the optimal incidence matrix in each event.
     """
+    return _score_batch(edge_index, edge_pred, node_counts, track_node, True)
+
+
+def _score_batch(edge_index, edge_pred, node_counts, track_node, compute_score):
+    """Share event offsets and merge decisions between both scoring APIs."""
     # Counts replace cluster membership as the authoritative node partition.
     node_counts = _node_counts_numpy(node_counts)
     node_edges = np.concatenate(([0], np.cumsum(node_counts)))
@@ -186,8 +191,8 @@ def edge_assignment_score_batch(
     for b in range(edge_index.batch_size):
         lower, upper = node_edges[b], node_edges[b + 1]
         track_node_b = track_node[b] if track_node is not None else None
-        edge_index_b, group_ids_b, score_b = edge_assignment_score(
-            edge_index[b], edge_pred[b], node_counts[b], track_node_b
+        edge_index_b, group_ids_b, score_b = _score_graph(
+            edge_index[b], edge_pred[b], node_counts[b], track_node_b, compute_score
         )
 
         edge_index_list.append(edge_index_b + edge_index.offsets[b])
@@ -268,9 +273,7 @@ def node_assignment_score_batch(
     TensorBatch
         (C) Optimal group ID for each node, partitioned by event.
     """
-    return edge_assignment_score_batch(edge_index, edge_pred, node_counts, track_node)[
-        1
-    ]
+    return _score_batch(edge_index, edge_pred, node_counts, track_node, False)[1]
 
 
 def edge_purity_mask_batch(
@@ -690,6 +693,12 @@ def edge_assignment_score(
     float
         Score of the optimal incidence matrix
     """
+    return _score_graph(edge_index, edge_pred, num_nodes, track_node, True)
+
+
+@nb.njit(cache=True)
+def _score_graph(edge_index, edge_pred, num_nodes, track_node, compute_score):
+    """Compute group assignments and optionally the absolute graph score."""
     # If there is no edge, do not bother
     if len(edge_index) == 0:
         return (
@@ -716,11 +725,15 @@ def edge_assignment_score(
 
     # Now iteratively identify the best edges, until the total score cannot
     # be improved any longer
-    empty_adj = np.eye(num_nodes, dtype=np.bool_)
     best_ids = np.empty(0, dtype=np.int64)
     best_groups = np.arange(num_nodes, dtype=np.int64)
     track_used = np.zeros(num_nodes, dtype=np.bool_)
-    best_loss = grouping_loss(pred_adj.flatten(), empty_adj.flatten())
+    # Merge decisions only compare local losses. The full adjacency loss
+    # is needed exclusively by callers requesting the absolute score.
+    best_loss = 0.0
+    if compute_score:
+        empty_adj = np.eye(num_nodes, dtype=np.bool_)
+        best_loss = grouping_loss(pred_adj.flatten(), empty_adj.flatten())
     known_pairs = NumbaList.empty_list(nb.int64)
     for k, (a, b) in enumerate(ord_index):
         # If the edge connect two nodes already in the same group, proceed
@@ -760,7 +773,8 @@ def edge_assignment_score(
         combined_loss = grouping_loss(sub_pred, sub_adj)
         if combined_loss < current_loss:
             best_groups[best_groups == pair[1]] = pair[0]
-            best_loss += combined_loss - current_loss
+            if compute_score:
+                best_loss += combined_loss - current_loss
             best_ids = np.append(best_ids, k)
             for pair_hash in list(known_pairs):
                 pair_i = (pair_hash // num_nodes, pair_hash % num_nodes)
@@ -801,7 +815,7 @@ def node_assignment_score(
     np.ndarray
         (C) Optimal group ID for each node
     """
-    return edge_assignment_score(edge_index, edge_pred, num_nodes, track_node)[1]
+    return _score_graph(edge_index, edge_pred, num_nodes, track_node, False)[1]
 
 
 @nb.njit(cache=True)
