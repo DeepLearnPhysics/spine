@@ -160,6 +160,38 @@ def _get_cluster_directions(
 
 
 @nb.njit(cache=True)
+def _largest_eigenvalue(a: np.ndarray, trace: float) -> float:
+    """Find the largest eigenvalue of a symmetric three-dimensional covariance.
+
+    Parameters
+    ----------
+    a : np.ndarray
+        (3, 3) Covariance matrix. Only the lower triangle is read.
+    trace : float
+        Sum of the diagonal entries of the matrix.
+
+    Returns
+    -------
+    float
+        Largest eigenvalue of the covariance matrix.
+    """
+    # Center the spectrum on zero and scale the squared Frobenius norm
+    # to six. An isotropic covariance has three equal eigenvalues.
+    q = trace / 3.0
+    x, y, z = a[0, 0] - q, a[1, 1] - q, a[2, 2] - q
+    b, c, d = a[1, 0], a[2, 0], a[2, 1]
+    p = np.sqrt((x * x + y * y + z * z + 2.0 * (b * b + c * c + d * d)) / 6.0)
+    if p == 0.0:
+        return q
+
+    # Solve the depressed cubic for the largest root. At repeated roots
+    # roundoff can take the inverse cosine argument outside its domain.
+    det = x * y * z + 2.0 * b * c * d - x * d * d - y * c * c - z * b * b
+    r = det / (2.0 * p * p * p)
+    return q + 2.0 * p * np.cos(np.arccos(min(1.0, max(-1.0, r))) / 3.0)
+
+
+@nb.njit(cache=True)
 def cluster_direction(
     voxels: np.ndarray,
     start: np.ndarray,
@@ -190,36 +222,41 @@ def cluster_direction(
     np.ndarray
         (3) Direction vector
     """
-    # If max_dist is set, limit the set of voxels to those within a sphere
-    # of radius max_dist
     if voxels.shape[1] != 3:
         raise ValueError("Input must contain three-dimensional coordinates.")
 
     # ``start`` may be a non-contiguous view of a batched point array. Numba
     # requires a contiguous view before reshaping it into a one-row matrix.
     start_row = np.ascontiguousarray(start).reshape(1, -1)
+
+    # Reuse the distances when ordering points inside a fixed radius.
+    if max_dist > 0 or (optimize and len(voxels) > 2):
+        dist_mat = sm.distance.cdist(start_row, voxels)[0]
+
     if max_dist > 0:
-        dist_mat = sm.distance.cdist(start_row, voxels).flatten()
-        voxels = voxels[dist_mat <= max(max_dist, np.min(dist_mat))]
+        keep = dist_mat <= max(max_dist, np.min(dist_mat))
+        voxels = voxels[keep]
+        if optimize:
+            dist_mat = dist_mat[keep]
 
     # If optimize is set, select the radius by minimizing the transverse spread
     if optimize and len(voxels) > 2:
         # Order the cluster points by increasing distance to the start point
-        dist_mat = sm.distance.cdist(start_row, voxels).flatten()
         order = np.argsort(dist_mat)
         voxels = voxels[order]
-        dist_mat = dist_mat[order]
 
-        # Find the PCA relative secondary spread for each point
-        labels = -np.ones(len(voxels), dtype=voxels.dtype)
-        meank = sm.mean(voxels[:3], 0)
-        covk = (np.transpose(voxels[:3] - meank) @ (voxels[:3] - meank)) / 3
+        # Accumulate in double precision. Small changes in transverse
+        # spread can change which radius maximizes the score.
+        labels = -np.ones(len(voxels), dtype=np.float64)
+        initial = voxels[:3].astype(np.float64)
+        meank = sm.mean(initial, 0)
+        covk = (np.transpose(initial - meank) @ (initial - meank)) / 3
+        delta = np.empty(3, dtype=np.float64)
         for i in range(2, len(voxels)):
-            # Get the eigenvalues, compute relative transverse spread
-            # The float64 cast is required by the available LAPACK backend.
-            w = np.linalg.eigvalsh(covk.astype(np.float64)).astype(voxels.dtype)
-            longitudinal = w[2]
-            transverse = w[0] + w[1]
+            # The sum of all eigenvalues is the trace.
+            trace = covk[0, 0] + covk[1, 1] + covk[2, 2]
+            longitudinal = _largest_eigenvalue(covk, trace)
+            transverse = trace - longitudinal
             labels[i] = (
                 np.sqrt(longitudinal / transverse)
                 if longitudinal > 0.0 and transverse > 1e-6 * longitudinal
@@ -230,12 +267,20 @@ def cluster_direction(
             if labels[i] == labels[i - 1]:
                 labels[i - 1] = -1.0
 
-            # Increment mean and matrix
+            # Update the mean and lower triangle in place. The residual
+            # is measured from the updated mean, hence the divisor count.
             if i != len(voxels) - 1:
-                meank = ((i + 1) * meank + voxels[i + 1]) / (i + 2)
-                covk = (i + 1) * covk / (i + 2) + (voxels[i + 1] - meank).reshape(
-                    -1, 1
-                ) * (voxels[i + 1] - meank) / (i + 1)
+                count = float(i + 1)
+                size = float(i + 2)
+                for j in range(3):
+                    meank[j] = (count * meank[j] + voxels[i + 1, j]) / size
+                    delta[j] = voxels[i + 1, j] - meank[j]
+
+                for j in range(3):
+                    for k in range(j + 1):
+                        covk[j, k] = (
+                            count * covk[j, k] / size + delta[j] * delta[k] / count
+                        )
 
         # Subselect voxels that are most track-like
         max_id = np.argmax(labels)
