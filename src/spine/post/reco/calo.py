@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 import numexpr as ne
@@ -194,6 +194,7 @@ class CalibrationProcessor(PostBase):
             input_dep_key = self.truth_dep_key if is_truth else self.depositions_source
             output_dep_key = self.truth_dep_key if is_truth else "depositions"
             unass_mask = np.ones(len(data[input_dep_key]), dtype=bool)
+            particles = []
             for part in data[k]:
                 # Make sure the particle coordinates are expressed in cm
                 self.check_units(part)
@@ -220,16 +221,11 @@ class CalibrationProcessor(PostBase):
                 if source_key in data:
                     sources = self.get_sources(part)
 
-                # Apply calibration
-                if not self.do_tracking or part.shape != TRACK_SHP:
-                    cal_points, depositions = self.calibrator(
-                        points, deps, sources, run_id
-                    )
-                else:
-                    cal_points, depositions = self.calibrator(
-                        points, deps, sources, run_id, track=True
-                    )
+                particles.append((part, points, deps, sources))
 
+            for part, cal_points, depositions in self._calibrate_particles(
+                particles, run_id
+            ):
                 # Update the particle *and* the reference tensor
                 if part.is_truth:
                     setattr(part, self.truth_dep_mode, depositions)
@@ -281,6 +277,59 @@ class CalibrationProcessor(PostBase):
                         self._update_reco_positions(inter)
                     else:
                         setattr(inter, self.truth_point_mode, points)
+
+    def _calibrate_particles(
+        self,
+        particles: list[tuple[Any, np.ndarray, np.ndarray, np.ndarray | None]],
+        run_id: int | None,
+    ) -> Iterator[tuple[Any, np.ndarray, np.ndarray]]:
+        """Calibrate independent points together to share the TPC lookup.
+
+        Parameters
+        ----------
+        particles : list
+            Particle, coordinates, input charge and optional sources for each
+            nonempty particle in one collection.
+        run_id : int, optional
+            Run used to look up the calibration constants.
+
+        Yields
+        ------
+        tuple
+            Particle, corrected coordinates and calibrated depositions in
+            the original particle order.
+        """
+        # Tracking, smearing and position corrections depend on object boundaries.
+        if (
+            len(particles) > 1
+            and not self.do_tracking
+            and set(self.calibrator.module_names.values())
+            <= {"gain", "lifetime", "recombination"}
+            and all(
+                src is None
+                and pts.dtype == particles[0][1].dtype
+                and deps.dtype == particles[0][2].dtype
+                for _, pts, deps, src in particles
+            )
+        ):
+            points = np.concatenate([p[1] for p in particles])
+            values = np.concatenate([p[2] for p in particles])
+            _, calibrated = self.calibrator(points, values, None, run_id)
+
+            # Keep each particle independent of the event-sized buffer.
+            start = 0
+            for part, pts, deps, _ in particles:
+                end = start + len(deps)
+                yield part, pts, calibrated[start:end].copy()
+                start = end
+            return
+
+        for part, points, deps, sources in particles:
+            track = self.do_tracking and part.shape == TRACK_SHP
+            cal_points, depositions = self.calibrator(
+                points, deps, sources, run_id, track=track
+            )
+            yield part, cal_points, depositions
 
     def _update_reco_positions(self, obj: Any) -> None:
         """Apply field corrections to all auxiliary reconstructed positions."""

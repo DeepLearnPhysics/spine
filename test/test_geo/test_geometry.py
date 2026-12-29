@@ -208,6 +208,13 @@ def test_closest_volume_and_translate(simple_geo):
     np.testing.assert_array_equal(translated, points)
 
 
+def test_closest_tpc_preserves_order_across_blocks(simple_geo):
+    """Include midpoint ties and a partial final block in a large query."""
+    points = np.tile([[-7.0, 0.0, 0.0], [0.0, 0.0, 0.0], [7.0, 0.0, 0.0]], (3000, 1))
+    expected = np.tile([0, 0, 1], 3000)
+    np.testing.assert_array_equal(simple_geo.get_closest_tpc(points), expected)
+
+
 def test_closest_tpc_tracks_chamber_boundaries(simple_geo, multi_module_geo):
     """Reuse centers across queries while respecting ties and geometry edits."""
     points = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]])

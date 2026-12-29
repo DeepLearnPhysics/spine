@@ -382,11 +382,18 @@ class Geometry(Box):
         else:
             centers = cache[1]
 
-        # Compute the pair-wise distances between points and TPC centers
-        dists = cdist(points, centers)
+        # Limit the temporary distance matrix to 2.2 MiB for 70 ND-LAr TPCs.
+        # Keep all centers in each block to preserve the first match on ties.
+        block_size = 4096
+        if len(points) <= block_size:
+            return np.argmin(cdist(points, centers), axis=1)
 
-        # Return the closest center index as the closest centers
-        return np.argmin(dists, axis=1)
+        closest = np.empty(len(points), dtype=np.intp)
+        for start in range(0, len(points), block_size):
+            block = slice(start, start + block_size)
+            closest[block] = np.argmin(cdist(points[block], centers), axis=1)
+
+        return closest
 
     def get_closest_module(self, points: np.ndarray) -> np.ndarray:
         """For each point, find the ID of the closest module.
