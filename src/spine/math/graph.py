@@ -915,6 +915,59 @@ def _find_root(parents: np.ndarray, node: int) -> int:
 
 
 @nb.njit(cache=True)
+def _chebyshev_components(points: np.ndarray, eps: float) -> np.ndarray:
+    """Label connected components under the Chebyshev distance.
+
+    Sweep along the widest coordinate axis and join neighboring points
+    as they are found. This avoids storing all candidate pairs. Each
+    component keeps its earliest input row as its union-find root so
+    the labels follow input order even when the sweep reorders points.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Nonempty array of shape ``(N, 3)`` containing voxel coordinates.
+    eps : float
+        Inclusive maximum separation along each of the three axes.
+
+    Returns
+    -------
+    np.ndarray
+        Contiguous component IDs of shape ``(N,)``, starting at zero.
+    """
+    # Choose the widest axis to limit the number of nearby candidates.
+    spans = np.empty(3, dtype=np.float64)
+    for axis in range(3):
+        spans[axis] = points[:, axis].max() - points[:, axis].min()
+    axis = np.argmax(spans)
+    order = np.argsort(points[:, axis])
+
+    # Once the separation exceeds eps, all later points are too far away.
+    parents = np.arange(len(points))
+    for pos, i in enumerate(order):
+        for k in range(pos + 1, len(order)):
+            j = order[k]
+            if points[j, axis] - points[i, axis] > eps:
+                break
+            if chebyshev(points[i], points[j]) <= eps:
+                first = _find_root(parents, i)
+                second = _find_root(parents, j)
+                parents[max(first, second)] = min(first, second)
+
+    # Each root is the earliest original row of its component.
+    labels = np.empty_like(parents)
+    count = 0
+    for i in range(len(points)):
+        root = _find_root(parents, i)
+        if root == i:
+            labels[i] = count
+            count += 1
+        else:
+            labels[i] = labels[root]
+    return labels
+
+
+@nb.njit(cache=True)
 def union_find(
     edge_index: np.ndarray, count: int, return_inverse: bool = True
 ) -> tuple[np.ndarray, dict[int, np.ndarray]]:

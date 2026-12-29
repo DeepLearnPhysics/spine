@@ -83,3 +83,23 @@ def test_neighbor_classifiers_reject_invalid_configuration():
 
     with pytest.raises(ValueError, match="positive"):
         KNeighborsClassifier(k=0)
+
+
+def test_large_radius_votes_preserve_boundaries_and_generations():
+    """Large sparse searches should retain ties and strict radius cuts."""
+    x = np.zeros((1000, 3), dtype=np.float32)
+    x[:, 0] = np.arange(len(x)) * 10
+    x[1, 0] = 2
+    y = np.arange(len(x), dtype=np.int64) + 1
+    y[:2] = [7, 3]
+    queries = x.copy()
+    queries[:, 0] += 2
+    queries[:3, 0] = [1, 3.5, 5]
+
+    # The first query ties, the third needs a second generation, and
+    # every remaining query lies exactly on the excluded boundary.
+    classifier = RadiusNeighborsClassifier(radius=2.0)
+    labels, remaining = classifier.fit_predict(x, y, queries)
+    np.testing.assert_array_equal(labels[:3], [3, 3, 3])
+    np.testing.assert_array_equal(labels[3:], -1)
+    np.testing.assert_array_equal(remaining, np.arange(3, len(x)))

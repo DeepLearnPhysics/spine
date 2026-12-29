@@ -176,16 +176,40 @@ def break_clusters(
     # Break labels
     break_labels = _break_clusters(coords, clusts, eps, metric_id, p)
 
-    # Offset individual broken labels to prevent overlap
-    labels = np.copy(labels)
+    return _offset_clusters(labels, clusts, break_labels)
+
+
+@nb.njit(cache=True)
+def _offset_clusters(
+    labels: np.ndarray, clusts: Sequence[np.ndarray], break_labels: np.ndarray
+) -> np.ndarray:
+    """Assign unique component IDs in the original cluster order.
+
+    Parameters
+    ----------
+    labels : np.ndarray
+        (N) Original cluster ID for each voxel.
+    clusts : Sequence[np.ndarray]
+        Voxel indexes of the clusters selected for splitting.
+    break_labels : np.ndarray
+        (N) Component ID for each selected voxel, starting at zero
+        within each input cluster.
+
+    Returns
+    -------
+    np.ndarray
+        (N) Copy of the labels with new IDs starting one above the
+        largest original ID. Unselected voxels retain their labels.
+    """
+    result = np.copy(labels)
     offset = np.max(labels) + 1
     for clust in clusts:
-        # Update IDs, offset
-        ids = break_labels[clust]
-        labels[clust] = offset + ids
-        offset += len(np.unique(ids))
+        if len(clust):
+            ids = break_labels[clust]
+            result[clust] = offset + ids
+            offset += int(np.max(ids)) + 1
 
-    return labels
+    return result
 
 
 @nb.njit(cache=True, parallel=True, nogil=True)

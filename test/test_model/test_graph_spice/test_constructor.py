@@ -155,3 +155,12 @@ def test_batched_radius_preserves_scores_across_blocks():
     assert len(left) > 16384
     expected = constructor.kernel_fn(features.tensor[left], features.tensor[right])
     torch.testing.assert_close(graph["edge_attr"].tensor, expected.flatten())
+
+
+def test_fragment_mapping_preserves_singletons_and_order():
+    """Disabling every edge should produce one ordered fragment per node."""
+    constructor = ClusterGraphConstructor(**constructor_config())
+    graph = constructor(*graph_inputs())
+    clusts, _ = constructor.fit_predict(graph, threshold=-1.0)
+    np.testing.assert_array_equal(clusts.full_index, [0, 1, 2])
+    np.testing.assert_array_equal(clusts.single_counts, [1, 1, 1])

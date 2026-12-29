@@ -118,6 +118,23 @@ class FragmentationStage(ChainStage):
             Clusters expressed in canonical voxel indexes.
         """
         index = filter_index.index
+
+        # Downstream aggregation uses NumPy. Transfer the remapped voxel
+        # indexes together to avoid a device synchronization per fragment.
+        if (
+            len(clusts.index_list) > 0
+            and not clusts.is_numpy
+            and not filter_index.is_numpy
+        ):
+            mapped = index[clusts.full_index].cpu().numpy()
+            sizes = np.asarray(clusts.single_counts)
+            return IndexBatch(
+                np.split(mapped, np.cumsum(sizes)[:-1]),
+                spans,
+                clusts.counts,
+                sizes,
+            )
+
         restored = [index[cluster] for cluster in clusts.index_list]
         return IndexBatch(
             restored,

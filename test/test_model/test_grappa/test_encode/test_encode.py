@@ -492,3 +492,18 @@ def test_cnn_encoders_accept_structured_labels(
     torch.testing.assert_close(actual.torch_tensor(), expected.torch_tensor())
     np.testing.assert_array_equal(actual.counts, expected.counts)
     torch.testing.assert_close(tensor_data.torch_tensor(), original)
+
+
+def test_joint_endpoint_features_match_separate_passes(graph_data, graph_clusters):
+    """Keep both endpoint directions before the two energy-loss estimates."""
+    data = graph_data.to_tensor()
+    points = TensorBatch(data.coords.tensor.reshape(3, 6), graph_clusters.counts)
+
+    def encode(dirs, dedx):
+        encoder = ClustGeoNodeEncoder(
+            add_points=True, add_local_dirs=dirs, add_local_dedxs=dedx
+        )
+        return encoder(data, graph_clusters, points=points)[0].tensor
+
+    reference = torch.cat((encode(True, False), encode(False, True)[:, -2:]), dim=1)
+    assert torch.equal(encode(True, True), reference)

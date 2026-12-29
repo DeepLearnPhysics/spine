@@ -856,12 +856,12 @@ class ClusterLabelAdapter:
         # Build connected-component candidates separately for every semantic
         # class so that an instance ID reused across classes cannot mix them.
         for break_class in self.break_classes:
-            class_index = np.where(shapes == break_class)[0]
-            class_labels = labels[class_index]
-            for cluster_id in np.unique(class_labels):
-                if cluster_id < 0:
-                    continue
-                clusters.append(class_index[class_labels == cluster_id])
+            # Keep ascending IDs and original voxel order within each ID.
+            index = np.flatnonzero((shapes == break_class) & (labels >= 0))
+            if len(index) > 0:
+                index = index[np.argsort(labels[index], kind="stable")]
+                boundaries = np.flatnonzero(np.diff(labels[index])) + 1
+                clusters.extend(np.split(index, boundaries))
 
         return clusters
 

@@ -235,3 +235,88 @@ def test_delaunay_generate_handles_only_singleton_graphs(graph_data) -> None:
     )
     assert edges.shape == (2, 0)
     assert counts.tolist() == [0, 0]
+
+
+@pytest.mark.parametrize("directed", [True, False])
+@pytest.mark.parametrize("cut", [0.0, 3.0, 3.5, [0.0, 4.0, 1.0]])
+def test_legacy_restricted_edges(graph_data, graph_clusters, directed, cut):
+    """Match the full distance matrix at and around a strict distance cut."""
+    from spine.data import TensorBatch
+    from spine.model.grappa.model import GrapPA
+
+    with pytest.warns(FutureWarning):
+        graph = CompleteGraph(
+            max_length=cut,
+            classes=[0, 1],
+            directed=directed,
+            dist_algorithm="recursive",
+        )
+    model = SimpleNamespace(graph_constructor=graph, graph_group_by=None)
+    shapes = TensorBatch(np.array([0, 1, 0]), graph_clusters.counts)
+    expected, _, pairs = graph(graph_data, graph_clusters, shapes)
+    actual, closest = GrapPA._make_edge_index(model, graph_data, graph_clusters, shapes)
+    np.testing.assert_array_equal(actual.index, expected.index)
+    np.testing.assert_array_equal(actual.counts, expected.counts)
+    i, j = expected.index
+    np.testing.assert_array_equal(closest[i, j], pairs[i, j])
+    if isinstance(cut, list):
+        with pytest.raises(ValueError, match="cluster classes"):
+            graph.restricted_edges(graph_data, graph_clusters, None, None)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_legacy_pairs_match_reference(dtype):
+    """Preserve seed order and ties on unequal, overlapping and distant sets."""
+    from spine.math.distance import closest_pair_legacy, farthest_pair
+    from spine.model.grappa.graph.complete import _legacy_pair
+
+    rng = np.random.default_rng(42)
+    for i in range(40):
+        a = rng.integers(0, 6, size=(1 + i % 11, 3)).astype(dtype)
+        b = rng.integers(0, 6, size=(1 + i % 7, 3)).astype(dtype)
+        if i == 39:
+            b += 50000
+        seeds = [np.array(farthest_pair(x, True)[:2]) for x in (a, b)]
+        actual = _legacy_pair(a, b, *seeds)
+        expected = closest_pair_legacy(a, b, True)
+        assert actual[:2] == expected[:2]
+        assert dtype(actual[2]) == dtype(expected[2])
+
+
+def test_complete_graph_skips_empty_and_singleton_events():
+    """Edge order stays row-major with global offsets across empty entries."""
+    edges, counts = CompleteGraph._generate(np.array([1, 3, 0, 2]))
+    np.testing.assert_array_equal(edges, [[1, 1, 2, 4], [2, 3, 3, 5]])
+    np.testing.assert_array_equal(counts, [0, 3, 0, 1])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_pair_mask_rounds_before_strict_class_cut(dtype):
+    """Match the stored distance precision and respect disabled class pairs."""
+    from spine.model.grappa.graph.complete import _pair_mask
+
+    voxels = np.array([[0, 0, 0], [1, 1, 0], [1, 0, 0], [0, 0, 0]], dtype=dtype)
+    clusters = [np.array([i]) for i in range(4)]
+    edges = np.array([[0, 0, 0, 1], [1, 2, 3, 2]])
+    classes = np.array([0, 1, 1, 0])
+    limits = np.array([[0, np.sqrt(2)], [np.sqrt(2), 1]])
+    closest = np.full((4, 4), -1)
+    keep = _pair_mask(voxels, clusters, edges, classes, limits, closest)
+
+    np.testing.assert_array_equal(keep, [dtype == np.float32, True, False, False])
+    assert closest[0, 2] == closest[2, 0] == 0
+    assert closest[0, 3] == -1
+
+
+@pytest.mark.parametrize(
+    ("values", "error"),
+    [([0, 1], ValueError), ([0.0, 1.0, 0.0], ValueError), ([0, 2, 0], IndexError)],
+)
+def test_restricted_edges_validate_classes(graph_data, graph_clusters, values, error):
+    """Reject invalid class lookups before calling the compiled kernel."""
+    from spine.data import TensorBatch
+
+    graph = CompleteGraph(max_length=[1, 2, 3], classes=[0, 1])
+    classes = TensorBatch(np.array(values), np.array([len(values)]))
+    with pytest.raises(error):
+        graph.restricted_edges(graph_data, graph_clusters, classes, None)
