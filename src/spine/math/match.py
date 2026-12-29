@@ -137,7 +137,7 @@ def overlap_metrics(
     return counts, purities, efficiencies, ious
 
 
-@nb.njit(cache=True, parallel=True)
+@nb.njit(cache=True)
 def overlap_iou(
     index_x: Sequence[np.ndarray], index_y: Sequence[np.ndarray]
 ) -> np.ndarray:
@@ -156,6 +156,63 @@ def overlap_iou(
     -------
     np.ndarray
         (N, M) Overlap IoU matrix.
+    """
+    # When each voxel belongs to at most one target, a lookup replaces
+    # repeated pairwise intersections with a single scan of each source.
+    sizes = np.array([len(py) for py in index_y], dtype=np.int64)
+
+    # Limit the lookup to four slots per target index. Flattened detector
+    # coordinates can span a much larger range than the occupied voxels.
+    limit = 4 * np.sum(sizes)
+    num_voxels = 0
+    for py in index_y:
+        if len(py):
+            if py[-1] >= limit:
+                return _overlap_iou_sorted(index_x, index_y)
+
+            num_voxels = max(num_voxels, np.int64(py[-1]) + 1)
+
+    owners = np.full(num_voxels, -1, dtype=np.int64)
+    for j, py in enumerate(index_y):
+        for voxel in py:
+            if not 0 <= voxel < num_voxels or owners[voxel] != -1:
+                return _overlap_iou_sorted(index_x, index_y)
+
+            owners[voxel] = j
+
+    # Count intersections in integer precision before normalizing each row.
+    overlap_matrix = np.zeros((len(index_x), len(index_y)), dtype=np.float32)
+    counts = np.zeros(len(index_y), dtype=np.int64)
+    for i, px in enumerate(index_x):
+        for voxel in px:
+            if 0 <= voxel < num_voxels:
+                j = owners[voxel]
+                if j >= 0:
+                    counts[j] += 1
+
+        for j, cap in enumerate(counts):
+            if cap:
+                overlap_matrix[i, j] = cap / (len(px) + sizes[j] - cap)
+                counts[j] = 0
+
+    return overlap_matrix
+
+
+@nb.njit(cache=True, parallel=True)
+def _overlap_iou_sorted(
+    index_x: Sequence[np.ndarray], index_y: Sequence[np.ndarray]
+) -> np.ndarray:
+    """Compute pairwise IoU for sparse indexes or overlapping target sets.
+
+    Parameters
+    ----------
+    index_x, index_y : Sequence[np.ndarray]
+        Sorted unique voxel indexes for each source and target object.
+
+    Returns
+    -------
+    np.ndarray
+        (N, M) Intersection-over-union matrix.
     """
     overlap_matrix = np.zeros((len(index_x), len(index_y)), dtype=np.float32)
     for i in nb.prange(len(index_x)):  # pylint: disable=not-an-iterable

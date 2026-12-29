@@ -46,6 +46,35 @@ def test_overlap_metrics_cover_empty_disjoint_and_overlapping_sets():
     assert overlap_weighted_dice(left, right)[1, 1] == np.float32(2.0)
 
 
+def test_iou_counts_voxels_per_source():
+    """A voxel can contribute to multiple sources without leaking row counts."""
+    sources = [
+        np.array([-1, 0, 1, 2, 5, 6]),
+        np.array([0, 2, 3]),
+        np.array([], dtype=np.int64),
+    ]
+    targets = [np.array([0, 2]), np.array([3, 5]), np.array([], dtype=np.int64)]
+    expected = np.array(
+        [[2 / 6, 1 / 7, 0], [2 / 3, 1 / 4, 0], [0, 0, 0]], dtype=np.float32
+    )
+    result = overlap_iou(sources, targets)
+    assert result.dtype == np.float32
+    np.testing.assert_array_equal(result, expected)
+
+
+def test_iou_handles_shared_negative_and_sparse_targets():
+    """Preserve pairwise IoU when a dense ownership lookup cannot be used."""
+    sources = [np.array([-1, 1, 2, 10**12]), np.array([1])]
+    for targets in (
+        [np.array([0, 1]), np.array([1, 2])],
+        [np.array([-1, 1]), np.array([2])],
+        [np.array([1, 10**12])],
+        [np.array([], dtype=np.int64)],
+    ):
+        expected = overlap_metrics(sources, targets)[-1]
+        np.testing.assert_array_equal(overlap_iou(sources, targets), expected)
+
+
 def test_combined_overlap_metrics_preserve_directionality():
     """Combined metrics should distinguish predicted purity and efficiency."""
     predicted = [
