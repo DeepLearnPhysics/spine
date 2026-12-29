@@ -467,3 +467,43 @@ def test_cluster_direction_and_dedx_edge_cases():
     )
     with pytest.raises(ValueError, match="three-dimensional"):
         cluster_dedx_dir(coords[:, :2], values, start[:2], start[:2])
+
+
+def test_empty_cluster_endpoint_features():
+    """Preserve the feature width when a batch has no clusters."""
+    from spine.cluster.direction import get_cluster_endpoint_features
+
+    feats = get_cluster_endpoint_features(
+        np.empty((0, 3)), np.empty(0), np.empty((0, 6)), [], 5, False, 5
+    )
+    assert feats.shape == (0, 8)
+
+
+def test_endpoint_features_reject_incomplete_pairs():
+    from spine.cluster.direction import get_cluster_endpoint_features
+
+    with pytest.raises(ValueError, match="two 3D endpoints"):
+        get_cluster_endpoint_features(
+            np.zeros((1, 3)),
+            np.zeros(1),
+            np.empty((1, 3)),
+            [np.array([0])],
+            5,
+            False,
+            5,
+        )
+
+
+def test_break_large_instance_preserves_order_and_offsets():
+    """Large sparse and small dense instances share one cluster ID space."""
+    coords = np.zeros((2051, 3), dtype=np.float32)
+    coords[:, 0] = np.arange(len(coords))
+    coords[1024:, 0] += 10
+    labels = np.zeros(len(coords), dtype=np.float32)
+    labels[2048:] = [4, 4, -1]
+    clusts = [np.arange(2048), np.array([2048, 2049])]
+    result = break_clusters(coords, labels, clusts, 1.1, 4, 2.0)
+    np.testing.assert_array_equal(result[:1024], 5)
+    np.testing.assert_array_equal(result[1024:2048], 6)
+    np.testing.assert_array_equal(result[2048:], [7, 7, -1])
+    np.testing.assert_array_equal(labels[2048:], [4, 4, -1])

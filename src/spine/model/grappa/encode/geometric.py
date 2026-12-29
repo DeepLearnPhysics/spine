@@ -8,6 +8,7 @@ import torch
 from spine.cluster.direction import (
     get_cluster_dedxs_batch,
     get_cluster_directions_batch,
+    get_cluster_endpoint_features,
 )
 from spine.cluster.features import get_cluster_features_batch
 from spine.cluster.graph import get_cluster_edge_features_batch
@@ -223,8 +224,21 @@ class ClustGeoNodeEncoder(torch.nn.Module):
 
             feats = torch.cat((feats, points.torch_tensor()), dim=1)
 
-        # Add the local directions
-        if self.add_local_dirs:
+        # Share the voxel transfer and cluster gathers across endpoint features.
+        if self.add_local_dirs and self.add_local_dedxs:
+            assert points is not None
+            local = get_cluster_endpoint_features(
+                data.coords.torch_tensor(),
+                data.values.torch_tensor(),
+                points.torch_tensor(),
+                clusts.index_list,
+                self.dir_max_dist,
+                self.opt_dir_max_dist,
+                self.dedx_max_dist,
+            )
+            feats = torch.cat((feats, local), dim=1)
+
+        elif self.add_local_dirs:
             assert points is not None
             point_tensor = points.torch_tensor()
             for cols in np.arange(point_tensor.shape[1]).reshape(-1, 3):
@@ -234,8 +248,7 @@ class ClustGeoNodeEncoder(torch.nn.Module):
                 )
                 feats = torch.cat((feats, dirs.torch_tensor()), dim=1)
 
-        # Add the local dE/dx information
-        if self.add_local_dedxs:
+        elif self.add_local_dedxs:
             assert points is not None
             point_tensor = points.torch_tensor()
             for cols in np.arange(point_tensor.shape[1]).reshape(-1, 3):

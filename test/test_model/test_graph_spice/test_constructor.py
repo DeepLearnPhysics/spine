@@ -95,3 +95,12 @@ def test_orphan_assigner_mode_validation_and_radius_setup():
     assigner = OrphanAssigner("radius", radius=1.0, assign_all=True)
     assert assigner.dbscan.eps == 1.0
     assert OrphanAssigner("knn", k=1).mode == "knn"
+
+
+def test_fragment_mapping_preserves_singletons_and_order():
+    """Disabling every edge should produce one ordered fragment per node."""
+    constructor = ClusterGraphConstructor(**constructor_config())
+    graph = constructor(*graph_inputs())
+    clusts, _ = constructor.fit_predict(graph, threshold=-1.0)
+    np.testing.assert_array_equal(clusts.full_index, [0, 1, 2])
+    np.testing.assert_array_equal(clusts.single_counts, [1, 1, 1])
