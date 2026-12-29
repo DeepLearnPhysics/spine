@@ -130,6 +130,7 @@ class Geometry(Box):
 
         # Load the charge detector boundaries
         self.tpc = TPCDetector(**tpc)
+        self._tpc_center_cache: tuple[np.ndarray, np.ndarray] | None = None
         lower = self.tpc.lower
         upper = self.tpc.upper
 
@@ -352,8 +353,15 @@ class Geometry(Box):
         np.ndarray
             (N) List of TPC indexes, one per input point
         """
-        # Get the TPC centers
-        centers = np.asarray([chamber.center for chamber in self.tpc.chambers])
+        # Calibration queries the same chambers for every particle. Compare
+        # their bounds because callers can edit the boundary arrays in place.
+        bounds = np.asarray([chamber.boundaries for chamber in self.tpc.chambers])
+        cache = self._tpc_center_cache
+        if cache is None or not np.array_equal(bounds, cache[0]):
+            centers = np.asarray([chamber.center for chamber in self.tpc.chambers])
+            self._tpc_center_cache = (bounds, centers)
+        else:
+            centers = cache[1]
 
         # Compute the pair-wise distances between points and TPC centers
         dists = cdist(points, centers)

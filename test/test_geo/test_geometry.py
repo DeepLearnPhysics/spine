@@ -189,6 +189,19 @@ def test_closest_volume_and_translate(simple_geo):
     np.testing.assert_array_equal(translated, points)
 
 
+def test_closest_tpc_tracks_chamber_boundaries(simple_geo, multi_module_geo):
+    """Reuse centers across queries while respecting ties and geometry edits."""
+    points = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]])
+    np.testing.assert_array_equal(simple_geo.get_closest_tpc(points), [0, 1])
+    np.testing.assert_array_equal(multi_module_geo.get_closest_tpc(points), [0, 2])
+    np.testing.assert_array_equal(simple_geo.get_closest_tpc(points[:0]), [])
+
+    # Move the first chamber away from the midpoint of the original pair.
+    simple_geo.tpc.chambers[0].boundaries[0] -= 1.0
+    np.testing.assert_array_equal(simple_geo.get_closest_tpc(points), [1, 1])
+    np.testing.assert_array_equal(multi_module_geo.get_closest_tpc(points), [0, 2])
+
+
 def test_volume_offsets_and_inter_module_translation(multi_module_geo):
     """Volume offsets and translations should respect module and TPC bounds."""
     points = np.array([[120.0, 0.0, 0.0], [100.0, 30.0, 0.0]])
