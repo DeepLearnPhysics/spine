@@ -176,6 +176,25 @@ def test_source_queries_apply_logical_tpc_mapping(multi_module_geo):
     np.testing.assert_array_equal(multi_module_geo.get_volume_index(sources, 0, 0), [1])
 
 
+@pytest.mark.parametrize("dtype", [np.int32, np.int64, np.float32])
+def test_contributors_many_to_one(multi_module_geo, dtype):
+    """Multiple logical IDs can identify the same physical chamber."""
+    multi_module_geo.tpc.det_ids = np.array([1, 0, 1])
+    sources = np.array([[1, 2], [0, 0], [1, 0], [0, 1], [1, 2]], dtype=dtype)
+    modules, tpcs = multi_module_geo.get_contributors(sources)
+    assert modules.dtype == tpcs.dtype == dtype
+    np.testing.assert_array_equal(modules, [0, 0, 1])
+    np.testing.assert_array_equal(tpcs, [0, 1, 1])
+
+
+@pytest.mark.parametrize("pairs", [[], [[0, -1]], [[0, 0.5]], [[1, 0]], [[0, 2]]])
+def test_contributors_unusual_ids(simple_geo, pairs):
+    """Keep distinct source pairs even when they cannot index the detector."""
+    sources = np.asarray(pairs, dtype=float).reshape(-1, 2)
+    result = simple_geo.get_contributors(sources)
+    np.testing.assert_array_equal(np.column_stack(result), sources)
+
+
 def test_closest_volume_and_translate(simple_geo):
     """Closest-volume helpers and translation should use detector centers."""
     points = np.array([[-7.0, 0.0, 0.0], [7.0, 0.0, 0.0]], dtype=np.float32)

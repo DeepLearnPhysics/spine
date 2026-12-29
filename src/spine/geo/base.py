@@ -295,8 +295,27 @@ class Geometry(Box):
             (2, N_t) Pair of arrays: the first contains the list of
             contributing modules, the second of contributing tpcs.
         """
-        # Fetch the list of unique logical [module ID, tpc ID] pairs
-        sources = np.unique(sources, axis=0)
+        # Mark occupied logical volumes instead of sorting every point.
+        # Row-major traversal preserves the ordering of np.unique.
+        det_ids = self.tpc.det_ids
+        num_modules = self.tpc.num_modules
+        num_tpcs = self.tpc.num_chambers_per_module if det_ids is None else len(det_ids)
+        if (
+            sources.size
+            and sources.dtype.kind in "iuf"
+            and sources.min() >= 0
+            and sources[:, 0].max() < num_modules
+            and sources[:, 1].max() < num_tpcs
+            and (
+                sources.dtype.kind != "f" or np.array_equal(sources, np.floor(sources))
+            )
+        ):
+            occupied = np.zeros((num_modules, num_tpcs), dtype=bool)
+            occupied[tuple(sources.astype(np.intp, copy=False).T)] = True
+            sources = np.argwhere(occupied).astype(sources.dtype, copy=False)
+        else:
+            # Preserve the original handling of sentinels and non-integral IDs.
+            sources = np.unique(sources, axis=0)
 
         # If the logical TPCs differ from the physical TPCs, convert
         if self.tpc.det_ids is not None:
