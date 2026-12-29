@@ -1,5 +1,7 @@
 """Complete graph constructor for GNNs."""
 
+from collections.abc import Sequence
+
 import numba as nb
 import numpy as np
 
@@ -33,8 +35,8 @@ class CompleteGraph(GraphBase):
     ) -> tuple[EdgeIndexBatch, np.ndarray]:
         """Build a length-limited graph for legacy iterative voxel searches.
 
-        The closest-point matrix is guaranteed only for retained pairs.
-        The standard constructor still returns the complete distance matrix.
+        Apply the strict distance cut before adding reciprocal edges. Use
+        the standard constructor when all pairwise distances are required.
 
         Parameters
         ----------
@@ -52,12 +54,17 @@ class CompleteGraph(GraphBase):
         EdgeIndexBatch
             Edges in the same order as the unrestricted construction and cut.
         numpy.ndarray
-            Flattened closest voxel pair for each surviving edge.
+            Symmetric matrix of shape ``(C, C)`` for the C nodes in the batch.
+            Only entries for retained edges are valid. Both orientations
+            store the flattened voxel pair in ascending node order.
         """
+        # Generate each pair once, with the lower node index first.
         clusts = clusts.to_numpy()
         edges, counts = self.generate(data=data, clusts=clusts, dist_mat=None)
         num_nodes = len(clusts.index_list)
         closest = np.zeros((num_nodes, num_nodes), dtype=np.int64)
+
+        # A nonpositive class cut rules out the pair before voxel search.
         if edges.shape[1]:
             limits = self.max_length
             if isinstance(limits, np.ndarray):
@@ -76,6 +83,7 @@ class CompleteGraph(GraphBase):
             mask = np.flatnonzero(distances < cuts)
             edges = edges[:, mask]
             counts = self.update_counts(counts, mask)
+
         return self._finalize(edges, counts, clusts, groups), closest
 
     def generate(
@@ -91,7 +99,7 @@ class CompleteGraph(GraphBase):
         ----------
         clusts : IndexBatch
             (C) Cluster indexes
-        data : TensorBatch
+        data : ClusterLabelBatch or TensorBatch
             Batched voxel/value table, unused by this graph.
         dist_mat : np.ndarray, optional
             Pairwise distance matrix, unused by this graph.
@@ -124,8 +132,23 @@ class CompleteGraph(GraphBase):
 
 
 @nb.njit(cache=True)
-def _nearest(point, points):
-    """Return the first minimum without allocating a row of distances."""
+def _nearest(point: np.ndarray, points: np.ndarray) -> tuple[int, float]:
+    """Find the nearest voxel in a nonempty cluster.
+
+    Parameters
+    ----------
+    point : np.ndarray
+        Query coordinates of shape ``(3,)``.
+    points : np.ndarray
+        Candidate coordinates of shape ``(N, 3)`` in cluster order.
+
+    Returns
+    -------
+    int
+        Index of the first voxel attaining the minimum.
+    float
+        Squared Euclidean distance to that voxel.
+    """
     best = sqeuclidean(point, points[0])
     index = 0
     for candidate in range(1, len(points)):
@@ -136,9 +159,35 @@ def _nearest(point, points):
 
 
 @nb.njit(cache=True)
-def _legacy_pair(first, second, first_seeds, second_seeds):
-    """Match closest_pair_legacy with precomputed farthest-point seeds."""
-    # Preserve the original sentinel, search order and first-minimum ties.
+def _legacy_pair(
+    first: np.ndarray,
+    second: np.ndarray,
+    first_seeds: np.ndarray,
+    second_seeds: np.ndarray,
+) -> tuple[int, int, float]:
+    """Reproduce the legacy closest-pair approximation using cached seeds.
+
+    Search from the two endpoints of the first cluster, then from those
+    of the second. Strict comparisons preserve the first match on ties.
+    The historical refinement keeps the winning anchor fixed.
+
+    Parameters
+    ----------
+    first, second : np.ndarray
+        Voxel coordinates of two nonempty clusters, each with three columns.
+    first_seeds, second_seeds : np.ndarray
+        Two local voxel indexes per cluster from the farthest-pair search.
+
+    Returns
+    -------
+    int
+        Local voxel index in the first cluster.
+    int
+        Local voxel index in the second cluster.
+    float
+        Euclidean distance between the selected voxels.
+    """
+    # Keep the original squared-distance sentinel for distant clusters.
     best = 1.0e9
     anchor = 0
     on_first = True
@@ -151,8 +200,7 @@ def _legacy_pair(first, second, first_seeds, second_seeds):
         if distance < best:
             on_first, anchor, best = True, first_id, distance
 
-    # Legacy refinement never switches sides, so repeating it would
-    # compare the same point against the same set.
+    # A second refinement from the same anchor would repeat this search.
     if on_first:
         second_id, distance = _nearest(first[anchor], second)
         return anchor, second_id, np.sqrt(float(distance))
@@ -162,8 +210,39 @@ def _legacy_pair(first, second, first_seeds, second_seeds):
 
 @numbafy(list_args=["clusts"])
 @nb.njit(cache=True, parallel=True)
-def _pair_distances(voxels, clusts, edges, cuts, closest):
-    """Cache per-cluster geometry and reject distant boxes before searching."""
+def _pair_distances(
+    voxels: np.ndarray,
+    clusts: Sequence[np.ndarray],
+    edges: np.ndarray,
+    cuts: np.ndarray,
+    closest: np.ndarray,
+) -> np.ndarray:
+    """Evaluate candidate edges using the legacy voxel-distance approximation.
+
+    Parameters
+    ----------
+    voxels : np.ndarray
+        Batched voxel coordinates of shape ``(N, 3)``.
+    clusts : sequence of np.ndarray
+        Voxel row indexes for each of the C clusters.
+    edges : np.ndarray
+        Candidate pairs of shape ``(2, E)``, each listed once with source
+        index less than target index.
+    cuts : np.ndarray
+        Maximum distance for each of the E pairs, in voxel units.
+    closest : np.ndarray
+        Integer matrix of shape ``(C, C)`` updated in place. For a searched
+        pair, both entries store ``i * target_size + j``, where ``i`` and
+        ``j`` index the source and target voxels. Skipped entries are untouched.
+
+    Returns
+    -------
+    np.ndarray
+        Distances in edge order. Skipped pairs have infinite distance.
+        The caller applies the strict cut to the remaining distances.
+    """
+    # Reuse the same voxel order, endpoint seeds and bounds for every
+    # edge incident on a cluster.
     points = [voxels[index] for index in clusts]
     seeds = np.zeros((len(points), 2), dtype=np.int64)
     bounds = np.zeros((len(points), 2, 3), dtype=voxels.dtype)
@@ -177,6 +256,8 @@ def _pair_distances(voxels, clusts, edges, cuts, closest):
                 bounds[first_id, 0, axis] = x[:, axis].min()
                 bounds[first_id, 1, axis] = x[:, axis].max()
 
+    # Separation along any single axis bounds the Euclidean distance
+    # from below, even for long tracks with distant centroids.
     distances = np.full(edges.shape[1], np.inf, dtype=voxels.dtype)
     for edge_id in nb.prange(edges.shape[1]):
         first_id, second_id = edges[0, edge_id], edges[1, edge_id]

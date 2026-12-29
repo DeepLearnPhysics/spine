@@ -176,7 +176,26 @@ class GraphBase:
         clusts: IndexBatch,
         groups: TensorBatch | None,
     ) -> EdgeIndexBatch:
-        """Apply group restrictions, reciprocity and event edge limits."""
+        """Apply group restrictions, reciprocity and per-event edge limits.
+
+        Parameters
+        ----------
+        edge_index : np.ndarray
+            Candidate node pairs of shape ``(2, E)`` in event order.
+        edge_counts : np.ndarray
+            Number of candidate edges per event.
+        clusts : IndexBatch
+            Cluster counts define the node offsets between events.
+        groups : TensorBatch or None
+            Optional group ID per node. Both endpoints must share an ID.
+
+        Returns
+        -------
+        EdgeIndexBatch
+            Filtered edges with adjacent reciprocal pairs for undirected
+            graphs. An event exceeding the edge limit after this expansion
+            retains its nodes and has zero edges.
+        """
         # Disconnect nodes from separate groups, if specified
         if groups is not None:
             group_ids = groups.numpy_tensor()
@@ -193,7 +212,7 @@ class GraphBase:
             edge_index = full_index
             edge_counts = 2 * edge_counts
 
-        # If there is a maximum count and the set of edges exceeds it, remove
+        # Check the final edge count after adding reciprocal edges.
         if self.max_count is not None and (edge_counts > self.max_count).any():
             batch_ids = np.repeat(np.arange(len(edge_counts)), edge_counts)
             mask = np.where(edge_counts[batch_ids] <= self.max_count)[0]

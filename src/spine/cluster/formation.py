@@ -180,8 +180,27 @@ def break_clusters(
 
 
 @nb.njit(cache=True)
-def _offset_clusters(labels, clusts, break_labels):
-    """Offset consecutive component IDs in the original cluster order."""
+def _offset_clusters(
+    labels: np.ndarray, clusts: Sequence[np.ndarray], break_labels: np.ndarray
+) -> np.ndarray:
+    """Assign unique component IDs in the original cluster order.
+
+    Parameters
+    ----------
+    labels : np.ndarray
+        (N) Original cluster ID for each voxel.
+    clusts : Sequence[np.ndarray]
+        Voxel indexes of the clusters selected for splitting.
+    break_labels : np.ndarray
+        (N) Component ID for each selected voxel, starting at zero
+        within each input cluster.
+
+    Returns
+    -------
+    np.ndarray
+        (N) Copy of the labels with new IDs starting one above the
+        largest original ID. Unselected voxels retain their labels.
+    """
     result = np.copy(labels)
     offset = np.max(labels) + 1
     for clust in clusts:

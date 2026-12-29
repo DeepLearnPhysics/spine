@@ -27,12 +27,48 @@ KNC_DTYPE = (("k", nb.int64), ("metric_id", nb.int64), ("p", nb.float32))
 
 
 @nb.njit(cache=True)
-def _radius_votes(X, y, Xq, radius, metric_id, p):
-    """Vote on one generation of queries, retaining strict radius cuts."""
+def _radius_votes(
+    X: np.ndarray,
+    y: np.ndarray,
+    Xq: np.ndarray,
+    radius: float,
+    metric_id: int,
+    p: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Assign each query the most frequent label among its neighbors.
+
+    Only reference points vote in this pass. The caller can use newly
+    assigned points as references for the next pass. Equal vote counts
+    favor the smallest label.
+
+    Parameters
+    ----------
+    X : np.ndarray
+        Reference coordinates of shape ``(N, 3)``.
+    y : np.ndarray
+        Integer label per reference point.
+    Xq : np.ndarray
+        Query coordinates of shape ``(M, 3)``.
+    radius : float
+        Exclusive cutoff in the selected metric, squared for squared
+        Euclidean distances.
+    metric_id : int
+        Distance metric identifier.
+    p : float
+        Norm order for the Minkowski metric.
+
+    Returns
+    -------
+    np.ndarray
+        One label per query, or -1 when no reference is within the cutoff.
+    np.ndarray
+        Boolean mask indicating which queries received a vote.
+    """
     votes = np.full(len(Xq), -1, dtype=np.int64)
     assigned = np.zeros(len(Xq), dtype=np.bool_)
 
-    # Amortize spatial indexing only for large Euclidean searches.
+    # At a million pairs the dense float32 distance array alone takes
+    # about 4 MB. Use the spatial index for large squared-distance queries.
     if metric_id == SQEUCLIDEAN and len(Xq) * len(X) >= 1_000_000:
         pairs = bipartite_radius_graph(Xq, X, radius, metric_id, p)
 

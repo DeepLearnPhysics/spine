@@ -129,8 +129,8 @@ def dbscan(
     if min_samples <= 0:
         raise ValueError("Minimum number of samples must be positive.")
 
-    # When every voxel is a core point, a coordinate sweep can label
-    # large Chebyshev neighborhoods without allocating a pair matrix.
+    # With one required sample every point is a core point. For small
+    # clusters, keep the pairwise search to avoid sorting overhead.
     if min_samples == 1 and metric_id == CHEBYSHEV and len(x) >= 128:
         return _chebyshev_components(x, eps)
 

@@ -495,24 +495,31 @@ def get_cluster_endpoint_features(
     Parameters
     ----------
     coords : ArrayLike
-        Three spatial coordinates per voxel.
+        (N, 3) Voxel coordinates.
     values : ArrayLike
-        Deposited energy per voxel.
+        (N) Deposited energy per voxel.
     points : ArrayLike
-        Six start and end coordinates per cluster.
+        (C, 6) Start and end coordinates in cluster order.
     clusts : Sequence[ArrayLike]
-        Voxel indices per cluster.
+        (C) Voxel indexes for each cluster.
     dir_radius : float
-        Direction neighborhood radius.
+        Radius around each endpoint used to estimate the direction.
     optimize : bool
-        Whether to optimize the direction neighborhood.
+        Whether to optimize the direction neighborhood independently
+        at each endpoint.
     dedx_radius : float
-        Energy-loss neighborhood radius.
+        Radius around each endpoint used to estimate dE/dx.
 
     Returns
     -------
     ArrayLike
-        Two direction vectors followed by two energy-loss estimates per row.
+        (C, 8) Start direction, end direction, start dE/dx and end dE/dx.
+
+    Raises
+    ------
+    ValueError
+        If voxels do not have three coordinates or the endpoint array
+        does not provide two 3D points per cluster.
     """
     if points.shape != (len(clusts), 6) or coords.shape[1] != 3:
         raise ValueError("Expected 3D voxels and two 3D endpoints per cluster.")
@@ -525,9 +532,39 @@ def get_cluster_endpoint_features(
 
 @nb.njit(parallel=True, cache=True)
 def _endpoint_features(
-    coords, values, points, clusts, dir_radius, optimize, dedx_radius
-):
-    """Gather each cluster once and keep the original direction-first layout."""
+    coords: np.ndarray,
+    values: np.ndarray,
+    points: np.ndarray,
+    clusts: Sequence[np.ndarray],
+    dir_radius: float,
+    optimize: bool,
+    dedx_radius: float,
+) -> np.ndarray:
+    """Gather each cluster once for both direction and dE/dx estimates.
+
+    Parameters
+    ----------
+    coords : np.ndarray
+        (N, 3) Voxel coordinates.
+    values : np.ndarray
+        (N) Deposited energy per voxel.
+    points : np.ndarray
+        (C, 6) Start and end coordinates in cluster order.
+    clusts : Sequence[np.ndarray]
+        (C) Voxel indexes for each cluster.
+    dir_radius : float
+        Radius around each endpoint used to estimate the direction.
+    optimize : bool
+        Whether to optimize the direction neighborhood independently
+        at each endpoint.
+    dedx_radius : float
+        Radius around each endpoint used to estimate dE/dx.
+
+    Returns
+    -------
+    np.ndarray
+        (C, 8) Start direction, end direction, start dE/dx and end dE/dx.
+    """
     features = np.empty((len(clusts), 8), dtype=coords.dtype)
     for k in nb.prange(len(clusts)):
         index = clusts[np.int64(k)]
