@@ -64,7 +64,8 @@ class CompleteGraph(GraphBase):
         num_nodes = len(clusts.index_list)
         closest = np.zeros((num_nodes, num_nodes), dtype=np.int64)
 
-        # A nonpositive class cut rules out the pair before voxel search.
+        # Pass one class per node to avoid gathering two class arrays and
+        # a distance limit for every candidate edge.
         if edges.shape[1]:
             limits = self.max_length
             if isinstance(limits, np.ndarray):
@@ -72,15 +73,27 @@ class CompleteGraph(GraphBase):
                     raise ValueError(
                         "Class-dependent edge cuts require cluster classes."
                     )
-                left, right = classes.numpy_tensor()[edges]
-                cuts = limits[left, right]
-            else:
-                cuts = np.full(edges.shape[1], limits, dtype=float)
+                class_ids = classes.numpy_tensor().reshape(-1)
 
-            distances = _pair_distances(
-                data.coords.numpy_tensor(), clusts.index_list, edges, cuts, closest
+                # Numba does not check array bounds inside the parallel loop.
+                if len(class_ids) != num_nodes or class_ids.dtype.kind not in "iu":
+                    raise ValueError("Expected one integer class per node.")
+                if class_ids.min() < -len(limits) or class_ids.max() >= len(limits):
+                    raise IndexError("Node class outside the distance cut matrix.")
+            else:
+                # A scalar cut is a single shared class for all nodes.
+                class_ids = np.zeros(num_nodes, dtype=np.int64)
+                limits = np.array([[limits]], dtype=float)
+
+            keep = _pair_mask(
+                data.coords.numpy_tensor(),
+                clusts.index_list,
+                edges,
+                class_ids,
+                limits,
+                closest,
             )
-            mask = np.flatnonzero(distances < cuts)
+            mask = np.flatnonzero(keep)
             edges = edges[:, mask]
             counts = self.update_counts(counts, mask)
 
@@ -210,11 +223,12 @@ def _legacy_pair(
 
 @numbafy(list_args=["clusts"])
 @nb.njit(cache=True, parallel=True)
-def _pair_distances(
+def _pair_mask(
     voxels: np.ndarray,
     clusts: Sequence[np.ndarray],
     edges: np.ndarray,
-    cuts: np.ndarray,
+    class_ids: np.ndarray,
+    limits: np.ndarray,
     closest: np.ndarray,
 ) -> np.ndarray:
     """Evaluate candidate edges using the legacy voxel-distance approximation.
@@ -228,8 +242,11 @@ def _pair_distances(
     edges : np.ndarray
         Candidate pairs of shape ``(2, E)``, each listed once with source
         index less than target index.
-    cuts : np.ndarray
-        Maximum distance for each of the E pairs, in voxel units.
+    class_ids : np.ndarray
+        Class index for each of the C nodes.
+    limits : np.ndarray
+        Square matrix of exclusive distance limits in voxel units, indexed
+        by source and target class. Nonpositive limits disable a pair.
     closest : np.ndarray
         Integer matrix of shape ``(C, C)`` updated in place. For a searched
         pair, both entries store ``i * target_size + j``, where ``i`` and
@@ -238,8 +255,7 @@ def _pair_distances(
     Returns
     -------
     np.ndarray
-        Distances in edge order. Skipped pairs have infinite distance.
-        The caller applies the strict cut to the remaining distances.
+        Boolean mask of shape ``(E,)`` selecting edges strictly below their limit.
     """
     # Reuse the same voxel order, endpoint seeds and bounds for every
     # edge incident on a cluster.
@@ -258,10 +274,10 @@ def _pair_distances(
 
     # Separation along any single axis bounds the Euclidean distance
     # from below, even for long tracks with distant centroids.
-    distances = np.full(edges.shape[1], np.inf, dtype=voxels.dtype)
+    keep = np.zeros(edges.shape[1], dtype=np.bool_)
     for edge_id in nb.prange(edges.shape[1]):
         first_id, second_id = edges[0, edge_id], edges[1, edge_id]
-        limit = cuts[edge_id]
+        limit = limits[class_ids[first_id], class_ids[second_id]]
         skip = limit <= 0 or len(points[first_id]) == 0 or len(points[second_id]) == 0
         for axis in range(3):
             if (
@@ -275,8 +291,10 @@ def _pair_distances(
         first_voxel, second_voxel, distance = _legacy_pair(
             points[first_id], points[second_id], seeds[first_id], seeds[second_id]
         )
-        distances[edge_id] = distance
+
+        # Match the rounding of the original distance matrix before the cut.
+        keep[edge_id] = voxels.dtype.type(distance) < limit
         closest[first_id, second_id] = closest[second_id, first_id] = (
             first_voxel * len(points[second_id]) + second_voxel
         )
-    return distances
+    return keep

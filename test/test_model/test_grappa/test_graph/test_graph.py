@@ -288,3 +288,35 @@ def test_complete_graph_skips_empty_and_singleton_events():
     edges, counts = CompleteGraph._generate(np.array([1, 3, 0, 2]))
     np.testing.assert_array_equal(edges, [[1, 1, 2, 4], [2, 3, 3, 5]])
     np.testing.assert_array_equal(counts, [0, 3, 0, 1])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_pair_mask_rounds_before_strict_class_cut(dtype):
+    """Match the stored distance precision and respect disabled class pairs."""
+    from spine.model.grappa.graph.complete import _pair_mask
+
+    voxels = np.array([[0, 0, 0], [1, 1, 0], [1, 0, 0], [0, 0, 0]], dtype=dtype)
+    clusters = [np.array([i]) for i in range(4)]
+    edges = np.array([[0, 0, 0, 1], [1, 2, 3, 2]])
+    classes = np.array([0, 1, 1, 0])
+    limits = np.array([[0, np.sqrt(2)], [np.sqrt(2), 1]])
+    closest = np.full((4, 4), -1)
+    keep = _pair_mask(voxels, clusters, edges, classes, limits, closest)
+
+    np.testing.assert_array_equal(keep, [dtype == np.float32, True, False, False])
+    assert closest[0, 2] == closest[2, 0] == 0
+    assert closest[0, 3] == -1
+
+
+@pytest.mark.parametrize(
+    ("values", "error"),
+    [([0, 1], ValueError), ([0.0, 1.0, 0.0], ValueError), ([0, 2, 0], IndexError)],
+)
+def test_restricted_edges_validate_classes(graph_data, graph_clusters, values, error):
+    """Reject invalid class lookups before calling the compiled kernel."""
+    from spine.data import TensorBatch
+
+    graph = CompleteGraph(max_length=[1, 2, 3], classes=[0, 1])
+    classes = TensorBatch(np.array(values), np.array([len(values)]))
+    with pytest.raises(error):
+        graph.restricted_edges(graph_data, graph_clusters, classes, None)
