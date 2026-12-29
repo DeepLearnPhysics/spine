@@ -2,7 +2,6 @@
 
 import numba as nb
 import numpy as np
-import scipy
 
 import spine.math as sm
 from spine.constants import LAR_X0
@@ -73,36 +72,32 @@ def mcs_fit(
         raise ValueError("MCS fit bounds must be finite and satisfy 0 <= min < max.")
 
     # Optimize the initial kinetic energy given a set of angles
-    fit_min = scipy.optimize.minimize_scalar(
-        mcs_nll_lar,
-        args=(
-            theta,
-            M,
-            dx,
-            z,
-            res_a,
-            res_b,
-            res_mixture,
-            res_weight_ratio,
-            res_scale_ratio,
-        ),
-        bounds=[lower_bound, upper_bound],
+    args = (
+        theta,
+        M,
+        dx,
+        z,
+        res_a,
+        res_b,
+        res_mixture,
+        res_weight_ratio,
+        res_scale_ratio,
     )
+    value, success = _minimize_mcs(float(lower_bound), float(upper_bound), args)
 
     # A solution on either bound is not a finite MCS measurement. In
     # particular, an upper-bound solution occurs when the observed angles are
     # below the angular resolution floor and the likelihood never turns over.
-    value = float(fit_min.x)
     invalid = (
-        not fit_min.success
+        not success
         or not np.isfinite(value)
-        or np.isclose(value, lower_bound, rtol=1.0e-5, atol=1.0e-8)
-        or np.isclose(value, upper_bound, rtol=1.0e-5, atol=1.0e-8)
+        or abs(value - lower_bound) <= 1.0e-8 + 1.0e-5 * lower_bound
+        or abs(value - upper_bound) <= 1.0e-8 + 1.0e-5 * upper_bound
     )
     if invalid and not return_invalid:
         return np.nan
 
-    return value
+    return float(value)
 
 
 @nb.njit(cache=True)
@@ -148,7 +143,7 @@ def mcs_nll_lar(
     """
     # Compute the kinetic energy at each step
     assert len(theta), "Must provide angles to esimate the MCS loss"
-    num_steps = len(theta + 1)
+    num_steps = len(theta)
     ke_array = step_energy_loss_lar(T0, M, dx, num_steps=num_steps)
 
     # If there are less steps than expected, T0 is too low
@@ -184,6 +179,91 @@ def mcs_nll_lar(
         nll = -np.sum(ll)
 
     return nll
+
+
+@nb.njit(cache=True)
+def _minimize_mcs(lower, upper, args, max_evals=500):
+    """Minimize the MCS likelihood with a bounded Brent search.
+
+    Keep the search and likelihood in compiled code. The step selection,
+    stopping tolerance and evaluation limit follow SciPy's bounded scalar
+    solver so that existing fit bounds and saturation cuts still apply.
+
+    Parameters
+    ----------
+    lower, upper : float
+        Kinetic energy bounds in MeV
+    args : tuple
+        Arguments to :func:`mcs_nll_lar` following the trial energy
+    max_evals : int, default 500
+        Maximum number of likelihood evaluations
+
+    Returns
+    -------
+    float
+        Best trial energy in MeV
+    bool
+        Whether the search converged without a NaN result
+    """
+    # Keep the best point x and two previous interpolation points w and v.
+    golden = 0.5 * (3.0 - np.sqrt(5.0))
+    x = w = v = lower + golden * (upper - lower)
+    fx = fw = fv = mcs_nll_lar(x, *args)
+    step = span = 0.0
+    score = fx
+    for _ in range(1, max_evals):
+        mid = 0.5 * (lower + upper)
+        tol = np.sqrt(2.2e-16) * abs(x) + 1.0e-5 / 3.0
+        if abs(x - mid) <= 2 * tol - 0.5 * (upper - lower):
+            return x, not (np.isnan(fx) or np.isnan(score))
+
+        # Interpolate only when all three scores are finite. A track
+        # that runs out of energy early has infinite negative log likelihood.
+        interpolate = False
+        if abs(span) > tol and np.isfinite(fx) and np.isfinite(fw) and np.isfinite(fv):
+            a = (x - w) * (fx - fv)
+            b = (x - v) * (fx - fw)
+            p = (x - v) * b - (x - w) * a
+            q = 2.0 * (b - a)
+            if q > 0.0:
+                p = -p
+            q = abs(q)
+
+            # Accept a short step inside the bracket, away from its edges.
+            if abs(p) < abs(0.5 * q * span) and q * (lower - x) < p < q * (upper - x):
+                interpolate = True
+                span, step = step, p / q
+                trial = x + step
+                if trial - lower < 2 * tol or upper - trial < 2 * tol:
+                    step = tol if mid >= x else -tol
+
+        # Otherwise shrink the larger side by a golden-section step.
+        if not interpolate:
+            span = lower - x if x >= mid else upper - x
+            step = golden * span
+
+        # Avoid evaluating the same energy twice near convergence.
+        trial = x + (max(step, tol) if step >= 0 else min(step, -tol))
+        score = mcs_nll_lar(trial, *args)
+
+        # Discard one side of the bracket and update the interpolation points.
+        if score <= fx:
+            if trial >= x:
+                lower = x
+            else:
+                upper = x
+            v, fv, w, fw, x, fx = w, fw, x, fx, trial, score
+        else:
+            if trial < x:
+                lower = trial
+            else:
+                upper = trial
+            if score <= fw or w == x:
+                v, fv, w, fw = w, fw, trial, score
+            elif score <= fv or v == x or v == w:
+                v, fv = trial, score
+
+    return x, False
 
 
 @nb.njit(cache=True)

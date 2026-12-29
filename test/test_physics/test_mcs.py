@@ -1,7 +1,6 @@
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
+from scipy.optimize import minimize_scalar
 
 import spine.physics.mcs as mcs_mod
 from spine.physics.mcs import (
@@ -28,25 +27,21 @@ def test_mcs_fit_rejects_resolution_floor_solution():
 @pytest.mark.parametrize(
     "result",
     [
-        SimpleNamespace(x=10.0, success=True),
-        SimpleNamespace(x=100000.0, success=True),
-        SimpleNamespace(x=100.0, success=False),
-        SimpleNamespace(x=np.nan, success=True),
+        (10.0, True),
+        (100000.0, True),
+        (100.0, False),
+        (np.nan, True),
     ],
 )
 def test_mcs_fit_rejects_invalid_optimizer_results(monkeypatch, result):
-    monkeypatch.setattr(
-        mcs_mod.scipy.optimize, "minimize_scalar", lambda *args, **kwargs: result
-    )
+    monkeypatch.setattr(mcs_mod, "_minimize_mcs", lambda *args, **kwargs: result)
 
     assert np.isnan(mcs_fit(np.array([0.1]), 105.658, 5.0))
 
 
 def test_mcs_fit_can_return_invalid_optimizer_result(monkeypatch):
-    result = SimpleNamespace(x=100000.0, success=True)
-    monkeypatch.setattr(
-        mcs_mod.scipy.optimize, "minimize_scalar", lambda *args, **kwargs: result
-    )
+    result = (100000.0, True)
+    monkeypatch.setattr(mcs_mod, "_minimize_mcs", lambda *args, **kwargs: result)
 
     assert mcs_fit(np.array([0.1]), 105.658, 5.0, return_invalid=True) == pytest.approx(
         100000.0
@@ -59,6 +54,36 @@ def test_mcs_fit_validates_bounds(bounds):
         mcs_fit(
             np.array([0.1]), 105.658, 5.0, lower_bound=bounds[0], upper_bound=bounds[1]
         )
+
+
+@pytest.mark.parametrize("mixture", [False, True])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_mcs_fit_matches_scipy(mixture, dtype):
+    """Preserve the bounded optimizer for finite and range-limited tracks."""
+    rng = np.random.default_rng(42)
+    for n, mass, bounds in (
+        (1, 105.658, (10.0, 100000.0)),
+        (8, 139.57, (0.0, 2000.0)),
+        (15, 938.27, (10.0, 200.0)),
+        (24, 105.658, (100.0, 3000.0)),
+    ):
+        angles = rng.exponential(0.12, n).astype(dtype)
+        args = (angles, mass, 5.0, 1, 0.25, 1.25, mixture, 0.5, 2.25)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ref = minimize_scalar(mcs_nll_lar, bounds=bounds, args=args)
+            value, success = mcs_mod._minimize_mcs(*bounds, args)
+
+        assert success == ref.success
+        assert value == pytest.approx(ref.x, rel=1e-12)
+
+
+def test_mcs_search_reports_failure():
+    """Keep the last estimate when the evaluation budget is exhausted."""
+    args = (np.array([0.1]), 105.658, 5.0)
+    value, success = mcs_mod._minimize_mcs(10.0, 1000.0, args, max_evals=2)
+    assert 10.0 < value < 1000.0
+    assert not success
+    assert np.isnan(mcs_fit(np.array([np.nan]), 105.658, 5.0))
 
 
 def test_mcs_likelihood_and_scattering_helpers():
