@@ -97,6 +97,66 @@ def test_orphan_assigner_mode_validation_and_radius_setup():
     assert OrphanAssigner("knn", k=1).mode == "knn"
 
 
+@pytest.mark.parametrize("empty", [False, True])
+def test_batched_radius_matches_individual_graphs(empty):
+    """Preserve local edges, empty groups, edge labels and bilinear gradients."""
+    from spine.model.graph_spice.kernel import BilinearKernel
+
+    config = constructor_config("radius")
+    config["graph"]["max_num_neighbors"] = 2
+    config["shapes"] = ["track", "shower"]
+    kernel = BilinearKernel(3, bias=True)
+    config["kernel_fn"] = kernel
+    candidate = ClusterGraphConstructor(**config)
+    config["kernel_fn"] = lambda x, y: kernel(x, y)
+    reference = ClusterGraphConstructor(**config)
+
+    counts = [5, 0, 3]
+    coords = TensorBatch(torch.arange(8).float()[:, None].repeat(1, 3) / 10, counts)
+    x = torch.randn(8, 3, requires_grad=True)
+    features = TensorBatch(x, counts)
+    ids = torch.tensor([0, 1, 0, 1, 0, 1, 1, 1])
+    shapes = TensorBatch(torch.full_like(ids, 4) if empty else ids, counts)
+    labels = TensorBatch(torch.arange(8) // 2, counts)
+    args = coords, features, shapes, labels
+    actual, expected = candidate(*args), reference(*args)
+    assert actual.keys() == expected.keys()
+    for key in actual:
+        left, right = actual[key], expected[key]
+        assert left.counts.tolist() == right.counts.tolist()
+        if key.endswith("clusts"):
+            assert left.single_counts.tolist() == right.single_counts.tolist()
+            for a, b in zip(left.index_list, right.index_list):
+                assert torch.equal(a, b)
+        else:
+            torch.testing.assert_close(left.tensor, right.tensor)
+    if not empty:
+        params = (x, *kernel.parameters())
+        grads = [
+            torch.autograd.grad(g["edge_attr"].tensor.sum(), params)
+            for g in (actual, expected)
+        ]
+        torch.testing.assert_close(*grads)
+
+
+def test_batched_radius_preserves_scores_across_blocks():
+    """An edge block can end within a semantic graph."""
+    from spine.model.graph_spice.kernel import BilinearKernel
+
+    config = constructor_config("radius")
+    config["kernel_fn"] = BilinearKernel(2)
+    constructor = ClusterGraphConstructor(**config)
+    counts = [600]
+    coords = TensorBatch(torch.zeros(600, 3), counts)
+    shapes = TensorBatch(torch.zeros(600, dtype=torch.long), counts)
+    features = TensorBatch(torch.randn(600, 2), counts)
+    graph = constructor(coords, features, shapes)
+    left, right = graph["edge_index"].tensor.T
+    assert len(left) > 16384
+    expected = constructor.kernel_fn(features.tensor[left], features.tensor[right])
+    torch.testing.assert_close(graph["edge_attr"].tensor, expected.flatten())
+
+
 def test_fragment_mapping_preserves_singletons_and_order():
     """Disabling every edge should produce one ordered fragment per node."""
     constructor = ClusterGraphConstructor(**constructor_config())

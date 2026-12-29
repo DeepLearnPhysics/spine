@@ -333,3 +333,31 @@ def test_graph_spice_loss_evaluates_clustering_metrics(monkeypatch):
 
     assert loss.constructor.fitted
     assert result["ari"] == 0.75
+
+
+def test_edge_labels_preserve_group_and_edge_order():
+    """Local endpoints must follow group offsets even for non-contiguous edges."""
+    loss = GraphSPICELoss({"constructor": {}}, {"provider": "edge", "metric": None})
+    rows = torch.zeros((4, 6))
+    rows[:, 5] = torch.tensor([1, 2, 1, 3])
+    truth = ClusterLabelBatch(
+        TensorBatch(rows, counts=[4], has_batch_col=True, coord_cols=(1, 2, 3))
+    )
+    nodes = IndexBatch(
+        [torch.tensor([1, 3]), torch.empty(0, dtype=torch.long), torch.tensor([0, 2])],
+        spans=[4],
+        counts=[3],
+        single_counts=[2, 0, 2],
+    )
+    groups = IndexBatch(
+        [torch.tensor([1]), torch.empty(0, dtype=torch.long), torch.tensor([0, 2])],
+        spans=[3],
+        counts=[3],
+        single_counts=[1, 0, 2],
+    )
+    edges = TensorBatch(torch.tensor([[0, 1], [1, 0], [1, 0]]), counts=[3])
+    assert loss.get_edge_labels(truth, edges, nodes, groups).tensor.tolist() == [
+        1,
+        0,
+        1,
+    ]
