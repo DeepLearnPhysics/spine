@@ -17,11 +17,14 @@ def test_sparse_api_does_not_expose_backend_names():
     assert not any(name.startswith("Minkowski") for name in dir(sparse))
 
 
-def test_backend_import_is_isolated_to_adapter():
+@pytest.mark.parametrize(
+    "engine,adapter_name", [("MinkowskiEngine", "minkowski"), ("spconv", "spconv")]
+)
+def test_backend_import_is_isolated_to_adapter(engine, adapter_name):
     """The selected engine may only be imported by its backend adapter."""
     repository = Path(__file__).resolve().parents[3]
     model_root = repository / "src" / "spine" / "model"
-    adapter = model_root / "sparse" / "backends" / "minkowski.py"
+    adapter = model_root / "sparse" / "backends" / f"{adapter_name}.py"
 
     for path in model_root.rglob("*.py"):
         if path == adapter:
@@ -34,7 +37,7 @@ def test_backend_import_is_isolated_to_adapter():
                 names = {node.module or ""}
             else:
                 continue
-            assert "MinkowskiEngine" not in names, path
+            assert engine not in {name.split(".")[0] for name in names}, path
 
 
 def test_default_backend_implements_public_operations():
@@ -83,8 +86,15 @@ def test_minkowski_adapter_rejects_an_unknown_reduction():
         )
 
 
-def test_minkowski_adapter_reports_a_missing_engine(monkeypatch):
-    """Importing the adapter without MinkowskiEngine gives a clear error."""
+@pytest.mark.parametrize(
+    "adapter, dependency, message",
+    [
+        ("minkowski", "MinkowskiEngine", "MinkowskiEngine is required"),
+        ("spconv", "spconv.constants", "requires spconv and matching cumm"),
+    ],
+)
+def test_adapter_reports_a_missing_engine(monkeypatch, adapter, dependency, message):
+    """Report a missing engine even if another test already imported it."""
     adapter_path = (
         Path(__file__).resolve().parents[3]
         / "src"
@@ -92,14 +102,14 @@ def test_minkowski_adapter_reports_a_missing_engine(monkeypatch):
         / "model"
         / "sparse"
         / "backends"
-        / "minkowski.py"
+        / f"{adapter}.py"
     )
     spec = importlib.util.spec_from_file_location(
-        "_missing_minkowski",
+        f"_missing_{adapter}",
         adapter_path,
     )
     module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "MinkowskiEngine", None)
+    monkeypatch.setitem(sys.modules, dependency, None)
 
-    with pytest.raises(ImportError, match="MinkowskiEngine is required"):
+    with pytest.raises(ImportError, match=message):
         spec.loader.exec_module(module)

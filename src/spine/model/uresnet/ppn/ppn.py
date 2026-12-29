@@ -37,6 +37,18 @@ __all__ = [
 ]
 
 
+def _group_proposal_rows(
+    coordinates: torch.Tensor, logits: torch.Tensor, foreground: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Pack coarse sites by event without changing the native sparse map.
+
+    TensorBatch derives event boundaries from counts. Sparse downsampling
+    can interleave events, so the three products must share a permutation.
+    """
+    order = torch.argsort(coordinates[:, 0], stable=True)
+    return coordinates[order], logits[order], foreground[order]
+
+
 @dataclass(frozen=True)
 class _PPNConfig:
     """Validated PPN head configuration."""
@@ -328,10 +340,18 @@ class PointProposalDecoder(sparse.Network, Generic[ProposalOutputT]):
                 scores_prob = sparse.softmax(scores, dim=1)
                 probability_tensors.append(scores_prob)
                 foreground = scores_prob.features[:, 1:] > task.score_threshold
+
+                # The final plane retains input order for point regression.
+                # Keep the sparse probabilities in native order for gating.
+                coordinates, logits = scores.coordinates, scores.features
+                if level < len(self.decoding_conv) - 1:
+                    coordinates, logits, foreground = _group_proposal_rows(
+                        coordinates, logits, foreground
+                    )
                 counts = scores.counts
                 outputs[task.name]["coords"].append(
                     TensorBatch(
-                        scores.coordinates,
+                        coordinates,
                         counts,
                         has_batch_col=True,
                         coord_cols=tuple(range(1, self.dimension + 1)),
@@ -339,7 +359,7 @@ class PointProposalDecoder(sparse.Network, Generic[ProposalOutputT]):
                 )
                 outputs[task.name]["layers"].append(
                     TensorBatch(
-                        scores.features,
+                        logits,
                         counts,
                         schema=TensorSchema(
                             feature_fields={"mask_logits": (0, 1)},

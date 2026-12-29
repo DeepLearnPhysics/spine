@@ -16,10 +16,12 @@ from spine.utils.conditional import TORCH_AVAILABLE
 
 from ..cases import FULL_CHAIN_REGRESSION_CONFIG
 
+# Coarse PPN masks use event-grouped sites. Verified against independently
+# concatenating each event's coordinates, logits and masks on all three batches.
 FULL_CHAIN_REFERENCE = (
-    (4.770995140075684, 0.9757392506238908),
-    (2.667616844177246, 0.9509786432600207),
-    (3.3565175533294678, 0.9776052744428787),
+    (4.718117713928223, 0.9766279916402787),
+    (2.6233890056610107, 0.9520651048040575),
+    (3.3062007427215576, 0.9789733917753372),
 )
 FULL_CHAIN_REFERENCE_ATOL = 1.0e-5
 

@@ -179,6 +179,10 @@ RUN wget -O "${ICARUS_PHOTONLIB_PATH}" "${ICARUS_PHOTONLIB_URL}" && \
         echo "WARNING: ICARUS_PHOTONLIB_SHA256 was not set; photon library is unverified."; \
     fi
 
+# Optional sparse backend. Keep the matching cumm variant and ME installed together.
+RUN pip install --no-cache-dir spconv-cu124==2.3.8 cumm-cu124==0.7.11 && \
+    python -c "import spconv.pytorch, MinkowskiEngine"
+
 # Copy SPINE project files late so routine SPINE source changes do not force
 # rebuilds of the more stable notebook and flash-matching layers above.
 COPY pyproject.toml MANIFEST.in README.md ./

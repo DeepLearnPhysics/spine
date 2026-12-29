@@ -2038,3 +2038,128 @@ def test_manager_requires_implementation_selector():
     """Model configuration must identify an implementation before initialization."""
     with pytest.raises(ValueError, match="Model configuration requires `provider`"):
         ModelManager(modules={}, network_input={})
+
+
+@pytest.mark.parametrize(
+    "source,target", [("minkowski", "spconv"), ("spconv", "minkowski")]
+)
+def test_cross_backend_resume_requires_weights_only(tmp_path, source, target):
+    """Reject incompatible optimizer restores before mutating any parameters."""
+    path = tmp_path / "weights.ckpt"
+    net = torch.nn.Linear(1, 1)
+    initial = net.weight.detach().clone()
+    checkpoint = {
+        "state_dict": {"weight": initial + 1, "bias": net.bias},
+        "optimizer": {},
+        "global_step": 2,
+    }
+    if source != "minkowski":
+        checkpoint["sparse_backend"] = source
+    torch.save(checkpoint, path)
+    manager = make_bare_manager(
+        model_name="test",
+        model_cfg={},
+        net=net,
+        train=True,
+        restore_optimizer=True,
+        resume_training=True,
+    )
+    manager.sparse_backend = target
+    with pytest.raises(ValueError, match="resume: false"):
+        manager.load_weights(str(path))
+    torch.testing.assert_close(net.weight, initial)
+    manager.restore_optimizer = manager.resume_training = False
+    manager.load_weights(str(path))
+    torch.testing.assert_close(net.weight, initial + 1)
+
+
+def test_overflow_skips_scheduler_and_optimizer():
+    """An infinite scaled gradient must leave weights and schedule untouched."""
+    net = torch.nn.Linear(1, 1)
+    optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1)
+    manager = make_bare_manager(
+        net=net,
+        optimizer=optimizer,
+        lr_scheduler=scheduler,
+        scaler=torch.amp.GradScaler("cpu", init_scale=512),
+    )
+    initial = net.weight.detach().clone()
+    epoch = scheduler.last_epoch
+    manager.backward(net.weight.sum() * float("inf"), iteration=0)
+    torch.testing.assert_close(net.weight, initial)
+    assert scheduler.last_epoch == epoch
+    assert manager.scaler.get_scale() == 256
+
+
+def test_tf32_rejects_older_gpu(monkeypatch):
+    """Check device capability before constructing the network."""
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: (7, 5))
+    with pytest.raises(ValueError, match="Ampere"):
+        ModelManager(
+            provider="test",
+            network_input={"x": "x"},
+            modules={},
+            rank=0,
+            precision="tf32",
+        )
+
+
+def test_mixed_training_checkpoint(monkeypatch, tmp_path):
+    """Exercise mixed training setup and restore the actual scaler state on CPU."""
+    from spine.model import execution
+    from spine.model.cnn.uresnet_layers import UResNet
+
+    net = UResNet(
+        dict(
+            depth=2,
+            reps=1,
+            filters=4,
+            num_input=1,
+            norm_layer="batch_norm",
+            activation="relu",
+        )
+    )
+    loss = torch.nn.MSELoss()
+    monkeypatch.setattr(
+        "spine.model.manager.model_factory", lambda name: (lambda: net, lambda: loss)
+    )
+    monkeypatch.setattr(execution, "_BOUND_BACKEND", None)
+
+    # Redirect CUDA placement and scaling to CPU for the lifecycle test.
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    for module in (net, loss):
+        monkeypatch.setattr(module, "to", lambda **kwargs: None)
+    scaler_cls = torch.amp.GradScaler
+
+    def cpu_scaler(device, **kwargs):
+        assert device == "cuda"
+        return scaler_cls("cpu", **kwargs)
+
+    monkeypatch.setattr(torch.amp, "GradScaler", cpu_scaler)
+    manager = ModelManager(
+        provider="test",
+        modules={},
+        rank=0,
+        network_input={"data": "data"},
+        loss_input={"target": "target"},
+        sparse_backend="spconv",
+        precision="fp16",
+        train={
+            "optimizer": {"provider": "SGD", "lr": 0.1},
+            "weight_prefix": str(tmp_path / "snapshot"),
+        },
+    )
+    assert manager.scaler.get_scale() == 512
+    path = manager.save_state(1, 0.5)
+    checkpoint = torch.load(path, weights_only=True)
+    assert checkpoint["precision"] == "fp16"
+    assert checkpoint["sparse_backend"] == "spconv"
+
+    # A resumed run must pick up the saved scale, overriding its initial value.
+    manager.device = "cpu"
+    manager.scaler = scaler_cls("cpu", init_scale=16)
+    manager.restore_optimizer = manager.resume_training = True
+    manager.load_weights(path)
+    assert manager.scaler.state_dict() == checkpoint["grad_scaler"]

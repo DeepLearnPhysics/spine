@@ -263,6 +263,7 @@ Model modules
    spine.model.common.point_break
    spine.model.common.quality
    spine.model.common.weighting
+   spine.model.execution
    spine.model.export
    spine.model.full_chain.config
    spine.model.full_chain.label
@@ -330,6 +331,7 @@ Model modules
    spine.model.registry
    spine.model.sparse.backend
    spine.model.sparse.backends.minkowski
+   spine.model.sparse.backends.spconv
    spine.model.sparse.functional
    spine.model.sparse.modules
    spine.model.sparse.tensor

@@ -226,7 +226,13 @@ jobs:
           -w /workspace \
           "${COVERAGE_IMAGE}" \
           bash -lc '
+            set -e
             python -m pip install --root-user-action=ignore -e . pytest pytest-cov coverage[toml]
+
+            # Exercise native sparse convolutions on the CPU-only runner.
+            python -m pip uninstall -y spconv-cu124 cumm-cu124
+            python -m pip install --root-user-action=ignore spconv==2.3.8 cumm==0.7.11
+
             mkdir -p /tmp/spine-sitecustomize
             printf "import h5py\n" > /tmp/spine-sitecustomize/sitecustomize.py
             NUMBA_DISABLE_JIT=1 PYTHONPATH="/tmp/spine-sitecustomize:${PYTHONPATH:-}" pytest test \

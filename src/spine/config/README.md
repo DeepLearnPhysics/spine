@@ -582,7 +582,8 @@ __meta__:
 override:
   io.loader.batch_size: 64
   io.loader.num_workers: 16
-  model.use_mixed_precision: true
+  base.sparse_backend: spconv
+  base.precision: fp16
 ```
 
 **Characteristics:**
