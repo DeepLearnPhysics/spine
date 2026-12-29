@@ -1132,13 +1132,14 @@ class PPNLoss(torch.nn.Module):
                 )
                 distance_matrix[invalid_particle_mask] = torch.inf
 
-            # Reduce distances once, retaining the first target in a tie.
-            if not len(label_points):
+            # An empty target dimension has no minimum.
+            if len(label_points) == 0:
                 positives = torch.zeros(
                     len(coords), dtype=torch.bool, device=coords.device
                 )
                 return positives, torch.full_like(positives, -1, dtype=torch.long)
 
+            # Reduce distances once, retaining the first target in a tie.
             distances, indices = distance_matrix.min(dim=0)
             positives = distances < resolution
             closest_indices = torch.where(positives, indices + offset, -1)

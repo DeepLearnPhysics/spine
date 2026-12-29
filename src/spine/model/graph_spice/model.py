@@ -476,8 +476,10 @@ class GraphSPICELoss(torch.nn.Module):
             device=edges.device,
         )
 
-        for groups in (node_clusts, edge_clusts):
-            if not all(isinstance(index, torch.Tensor) for index in groups.index_list):
+        for clusters in (node_clusts, edge_clusts):
+            if not all(
+                isinstance(index, torch.Tensor) for index in clusters.index_list
+            ):
                 raise TypeError("Graph index groups must be PyTorch tensors.")
 
         # Resolve all local endpoints together to avoid synchronizing the

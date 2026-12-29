@@ -185,8 +185,33 @@ class ClusterGraphConstructor:
 
         return graph
 
-    def _build_radius_batch(self, coords, features, shapes, labels):
-        """Group nodes by event and shape for a single radius search."""
+    def _build_radius_batch(
+        self,
+        coords: TensorBatch,
+        features: TensorBatch,
+        shapes: TensorBatch,
+        labels: TensorBatch | None,
+    ) -> dict[str, TensorBatch | IndexBatch]:
+        """Build independent radius graphs in one search and score their edges.
+
+        Parameters
+        ----------
+        coords : TensorBatch
+            (N, 3) Voxel coordinates grouped by event.
+        features : TensorBatch
+            (N, F) Node embeddings for the bilinear kernel.
+        shapes : TensorBatch
+            (N) Semantic class of each voxel.
+        labels : TensorBatch, optional
+            (N) Target cluster IDs used to label edges.
+
+        Returns
+        -------
+        dict
+            Node and edge attributes grouped by event and semantic class,
+            including empty groups. Edge endpoints are local to each group.
+            Node and edge membership lists index the full batch.
+        """
         device = coords.device
         classes = torch.as_tensor(self.shapes, device=device)
         num_groups = coords.batch_size * len(classes)
@@ -206,6 +231,7 @@ class ClusterGraphConstructor:
         offsets = node_counts.cumsum(0) - node_counts
         local_edges = edges.T - offsets[edge_groups, None]
         source, target = nodes[edges]
+
         # Bilinear backward can materialize one outer product per edge.
         # Limit the temporary to 64 MiB for 32-channel FP32 embeddings.
         scores = torch.cat(
