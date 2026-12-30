@@ -384,3 +384,55 @@ def test_containment_validation_and_volume_merge(multi_module_geo):
         )
     )
     np.testing.assert_allclose(merged, [[-1.0, 1.0], [-2.0, 2.0], [-3.0, 3.0]])
+
+
+def test_source_containment_with_shared_physical_chambers(multi_module_geo):
+    """Check strict chamber boundaries when logical TPCs share one volume."""
+    geo = multi_module_geo
+    geo.tpc.det_ids = np.array([0, 0, 1, 1])
+    definition = geo.define_containment_volumes(margin=0.0, mode="source")
+    points = np.array([[-6.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], dtype=np.float32)
+    sources = np.array([[0, 1], [0, 0]], dtype=np.int32)
+
+    assert geo.check_containment(definition, points, sources) is False
+    np.testing.assert_array_equal(
+        geo.check_containment(definition, points, sources, summarize=False),
+        [True, False],
+    )
+
+    # A second physical TPC expands the merged box across the cathode.
+    sources[1, 1] = 2
+    assert geo.check_containment(definition, points, sources) is True
+
+    # Active limits still apply when a single TPC supplies all points.
+    points[:, 0] = 94.0
+    sources[:] = [1, 0]
+    assert geo.check_containment(definition, points, sources) is False
+
+
+def test_contributors_preserve_negative_logical_id(multi_module_geo):
+    """Keep the original fallback for negative logical TPC indexes."""
+    sources = np.array([[0, -1], [0, 1]], dtype=np.int32)
+    modules, tpcs = multi_module_geo.get_contributors(sources)
+    np.testing.assert_array_equal(modules, [0])
+    np.testing.assert_array_equal(tpcs, [0])
+
+
+def test_contributors_preserve_noncontiguous_physical_ids(multi_module_geo):
+    """Physical labels outside the occupancy table must not wrap around."""
+    multi_module_geo.tpc.det_ids = np.array([-1, 4])
+    sources = np.array([[0, 1], [0, 0], [0, 0]], dtype=np.int32)
+    modules, tpcs = multi_module_geo.get_contributors(sources)
+    np.testing.assert_array_equal(modules, [0, 0])
+    np.testing.assert_array_equal(tpcs, [-1, 4])
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
+def test_summary_containment_excludes_walls_and_nan(simple_geo, dtype):
+    """Strict volume comparisons reject nonfinite and boundary points."""
+    definition = simple_geo.define_containment_volumes(0.0, mode="tpc")
+    points = np.array([[-6, 0, 0], [-1, 0, 0]], dtype=dtype)
+    assert simple_geo.check_containment(definition, points) is False
+    points[1, 0] = np.nan
+    assert simple_geo.check_containment(definition, points) is False
+    assert simple_geo.check_containment(definition, points[:1]) is True
