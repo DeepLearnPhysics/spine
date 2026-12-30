@@ -126,8 +126,8 @@ RUN pip install --no-cache-dir \
 
 # Build OpT0Finder for likelihood-based flash matching. Pin both the release
 # tag and resolved commit so rebuilds do not silently move if a tag is updated.
-ARG OPT0FINDER_REF=v1.0.0
-ARG OPT0FINDER_COMMIT=bd03fa90eaae9d753a68db390df80470a6181039
+ARG OPT0FINDER_REF=v1.0.1
+ARG OPT0FINDER_COMMIT=0f9551aac50b5463617969f703cf9e30c976b75a
 ARG OPT0FINDER_MAX_JOBS=2
 ENV SPINE_RUNTIME_DIR=/opt/spine \
     ROOTSYS=/opt/root \

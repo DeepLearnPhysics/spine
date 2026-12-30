@@ -16,7 +16,7 @@ The recommended way to run SPINE is to use the image published for each SPINE re
   - spconv-cu124 2.3.8 with cumm-cu124 0.7.11 (experimental 3D CUDA backend)
   - torch-geometric ecosystem (torch-scatter, torch-cluster, torch-geometric)
   - ROOT 6.30+ and LArCV2 2.3.4
-  - OpT0Finder v1.0.0 for likelihood-based SBND/ICARUS flash matching
+  - OpT0Finder v1.0.1 for likelihood-based SBND/ICARUS flash matching
   - XRootD client with token authentication (for dCache streaming)
   - JupyterLab and the classic Jupyter Notebook interface for tutorials and interactive analysis
   - Basic terminal editors (`vim`, `nano`) for quick in-container inspection/debugging
