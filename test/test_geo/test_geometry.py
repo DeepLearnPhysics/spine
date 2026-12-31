@@ -176,6 +176,25 @@ def test_source_queries_apply_logical_tpc_mapping(multi_module_geo):
     np.testing.assert_array_equal(multi_module_geo.get_volume_index(sources, 0, 0), [1])
 
 
+@pytest.mark.parametrize("dtype", [np.int32, np.int64, np.float32])
+def test_contributors_many_to_one(multi_module_geo, dtype):
+    """Multiple logical IDs can identify the same physical chamber."""
+    multi_module_geo.tpc.det_ids = np.array([1, 0, 1])
+    sources = np.array([[1, 2], [0, 0], [1, 0], [0, 1], [1, 2]], dtype=dtype)
+    modules, tpcs = multi_module_geo.get_contributors(sources)
+    assert modules.dtype == tpcs.dtype == dtype
+    np.testing.assert_array_equal(modules, [0, 0, 1])
+    np.testing.assert_array_equal(tpcs, [0, 1, 1])
+
+
+@pytest.mark.parametrize("pairs", [[], [[0, -1]], [[0, 0.5]], [[1, 0]], [[0, 2]]])
+def test_contributors_unusual_ids(simple_geo, pairs):
+    """Keep distinct source pairs even when they cannot index the detector."""
+    sources = np.asarray(pairs, dtype=float).reshape(-1, 2)
+    result = simple_geo.get_contributors(sources)
+    np.testing.assert_array_equal(np.column_stack(result), sources)
+
+
 def test_closest_volume_and_translate(simple_geo):
     """Closest-volume helpers and translation should use detector centers."""
     points = np.array([[-7.0, 0.0, 0.0], [7.0, 0.0, 0.0]], dtype=np.float32)
@@ -187,6 +206,26 @@ def test_closest_volume_and_translate(simple_geo):
     np.testing.assert_array_equal(indexes[1], [1])
     translated = simple_geo.translate(points, source_id=0, target_id=0)
     np.testing.assert_array_equal(translated, points)
+
+
+def test_closest_tpc_preserves_order_across_blocks(simple_geo):
+    """Include midpoint ties and a partial final block in a large query."""
+    points = np.tile([[-7.0, 0.0, 0.0], [0.0, 0.0, 0.0], [7.0, 0.0, 0.0]], (3000, 1))
+    expected = np.tile([0, 0, 1], 3000)
+    np.testing.assert_array_equal(simple_geo.get_closest_tpc(points), expected)
+
+
+def test_closest_tpc_tracks_chamber_boundaries(simple_geo, multi_module_geo):
+    """Reuse centers across queries while respecting ties and geometry edits."""
+    points = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]])
+    np.testing.assert_array_equal(simple_geo.get_closest_tpc(points), [0, 1])
+    np.testing.assert_array_equal(multi_module_geo.get_closest_tpc(points), [0, 2])
+    np.testing.assert_array_equal(simple_geo.get_closest_tpc(points[:0]), [])
+
+    # Move the first chamber away from the midpoint of the original pair.
+    simple_geo.tpc.chambers[0].boundaries[0] -= 1.0
+    np.testing.assert_array_equal(simple_geo.get_closest_tpc(points), [1, 1])
+    np.testing.assert_array_equal(multi_module_geo.get_closest_tpc(points), [0, 2])
 
 
 def test_volume_offsets_and_inter_module_translation(multi_module_geo):
@@ -345,3 +384,55 @@ def test_containment_validation_and_volume_merge(multi_module_geo):
         )
     )
     np.testing.assert_allclose(merged, [[-1.0, 1.0], [-2.0, 2.0], [-3.0, 3.0]])
+
+
+def test_source_containment_with_shared_physical_chambers(multi_module_geo):
+    """Check strict chamber boundaries when logical TPCs share one volume."""
+    geo = multi_module_geo
+    geo.tpc.det_ids = np.array([0, 0, 1, 1])
+    definition = geo.define_containment_volumes(margin=0.0, mode="source")
+    points = np.array([[-6.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], dtype=np.float32)
+    sources = np.array([[0, 1], [0, 0]], dtype=np.int32)
+
+    assert geo.check_containment(definition, points, sources) is False
+    np.testing.assert_array_equal(
+        geo.check_containment(definition, points, sources, summarize=False),
+        [True, False],
+    )
+
+    # A second physical TPC expands the merged box across the cathode.
+    sources[1, 1] = 2
+    assert geo.check_containment(definition, points, sources) is True
+
+    # Active limits still apply when a single TPC supplies all points.
+    points[:, 0] = 94.0
+    sources[:] = [1, 0]
+    assert geo.check_containment(definition, points, sources) is False
+
+
+def test_contributors_preserve_negative_logical_id(multi_module_geo):
+    """Keep the original fallback for negative logical TPC indexes."""
+    sources = np.array([[0, -1], [0, 1]], dtype=np.int32)
+    modules, tpcs = multi_module_geo.get_contributors(sources)
+    np.testing.assert_array_equal(modules, [0])
+    np.testing.assert_array_equal(tpcs, [0])
+
+
+def test_contributors_preserve_noncontiguous_physical_ids(multi_module_geo):
+    """Physical labels outside the occupancy table must not wrap around."""
+    multi_module_geo.tpc.det_ids = np.array([-1, 4])
+    sources = np.array([[0, 1], [0, 0], [0, 0]], dtype=np.int32)
+    modules, tpcs = multi_module_geo.get_contributors(sources)
+    np.testing.assert_array_equal(modules, [0, 0])
+    np.testing.assert_array_equal(tpcs, [-1, 4])
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
+def test_summary_containment_excludes_walls_and_nan(simple_geo, dtype):
+    """Strict volume comparisons reject nonfinite and boundary points."""
+    definition = simple_geo.define_containment_volumes(0.0, mode="tpc")
+    points = np.array([[-6, 0, 0], [-1, 0, 0]], dtype=dtype)
+    assert simple_geo.check_containment(definition, points) is False
+    points[1, 0] = np.nan
+    assert simple_geo.check_containment(definition, points) is False
+    assert simple_geo.check_containment(definition, points[:1]) is True

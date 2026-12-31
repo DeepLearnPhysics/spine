@@ -406,6 +406,11 @@ def get_track_segments(
             start_id = sm.distance.farthest_pair(coordinates)[0]
             start_point = coordinates[start_id]
 
+        # The pointwise distance calculation below requires three coordinates.
+        assert (
+            coordinates.shape[1] == 3 and len(start_point) == 3
+        ), "Only supports 3D points for now."
+
         # Step through the track iteratively
         empty_list = nb.typed.List.empty_list
         seg_start = np.copy(start_point)
@@ -413,48 +418,47 @@ def get_track_segments(
         seg_dirs_l = empty_list(np.empty(0, dtype=coordinates.dtype))
         seg_lengths_l = empty_list(nb.float64)
         left_index = np.arange(len(coordinates))
+        selected = np.empty_like(left_index)
         while len(left_index):
-            # Compute distances from the segment start point to the all
-            # the leftover points
-            dists = sm.distance.cdist(
-                np.atleast_2d(seg_start), coordinates[left_index]
-            ).flatten()
+            # Split the remaining points in place, keeping their original order.
+            # Strict comparisons retain the first point at each distance tie.
+            min_dist = max_dist = 0.0
+            nseg = nleft = 0
+            nearest = farthest = -1
+            for idx in left_index:
+                dist = seg_start.dtype.type(
+                    sm.distance.euclidean(seg_start, coordinates[idx])
+                )
+                if dist <= segment_length:
+                    selected[nseg] = idx
+                    nseg += 1
+                    if farthest < 0 or dist > max_dist:
+                        farthest = idx
+                        max_dist = dist
+                else:
+                    left_index[nleft] = idx
+                    nleft += 1
+                    if nearest < 0 or dist < min_dist:
+                        nearest = idx
+                        min_dist = dist
 
-            # Select the points that belong to this segment
-            dist_mask = dists <= segment_length
-            pass_index = np.where(dist_mask)[0]
-            fail_index = np.where(~dist_mask)[0]
-            seg_index = left_index[pass_index]
-
-            # If the next closest point is backwards, make it the last segment
-            if len(fail_index):
-                next_id = np.argmin(dists[fail_index])
-                next_index = left_index[fail_index][next_id]
-                next_closest = coordinates[next_index]
+            # Stop if the next closest point would take us backwards.
+            left_index = left_index[:nleft]
+            if nleft:
+                next_closest = coordinates[nearest]
                 if np.dot(next_closest - seg_start, seg_start - start_point) < 0.0:
-                    fail_index = fail_index[:0]
-                    if not len(pass_index):
+                    left_index = left_index[:0]
+                    if not nseg:
                         break
 
-            # Estimate the direction of the segment
-            seg_coords = coordinates[seg_index]
-            if (
-                method == "step"
-                and len(seg_index) > min_count
-                and np.max(dists[pass_index]) > 0.0
-            ):
-                # Estimate direction w.r.t. the segment start point ('step')
-                direction = sm.mean(seg_coords - seg_start, axis=0)
-            elif len(fail_index):
-                # Take direction as the vector joining the next closest point
-                # ('step_next'). Also apply this method is the `min_count`
-                # condition is not satisfied for this segment.
+            # Save the selected indexes before reusing the buffer.
+            seg_index = selected[:nseg].copy()
+            if method == "step" and nseg > min_count and max_dist > 0.0:
+                direction = sm.mean(coordinates[seg_index] - seg_start, axis=0)
+            elif len(left_index):
                 direction = next_closest - seg_start
             else:
-                # If this is the last segment, find the farthest point from
-                # its start and make it the last point.
-                last_id = np.argmax(dists[pass_index])
-                direction = seg_coords[last_id] - seg_start
+                direction = coordinates[farthest] - seg_start
 
             if np.linalg.norm(direction):
                 direction /= np.linalg.norm(direction)
@@ -462,19 +466,15 @@ def get_track_segments(
                 direction = np.array([1.0, 0.0, 0.0], dtype=coordinates.dtype)
 
             # Compute the segment length. If it's the last segment,
-            # track the distance to the fathest point in the segment
-            if len(fail_index):
+            # track the distance to the farthest point in the segment
+            if len(left_index):
                 length = segment_length
             else:
-                last_id = np.argmax(dists[pass_index])
-                to_end = seg_coords[last_id] - seg_start
+                to_end = coordinates[farthest] - seg_start
                 length = np.dot(to_end, direction)
 
             # Step the segment start point in the direction of the segment
             seg_start += length * direction
-
-            # Update the leftover index
-            left_index = left_index[fail_index]
 
             # Store the segment information
             seg_clusts.append(seg_index)

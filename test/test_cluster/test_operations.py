@@ -249,6 +249,65 @@ def test_cluster_dedx_dir_handles_duplicate_coordinates():
     assert count == 2
 
 
+def test_largest_covariance_eigenvalue():
+    """Compare the closed form with LAPACK for full and deficient ranks."""
+    from spine.cluster.direction import _largest_eigenvalue
+
+    rng = np.random.default_rng(42)
+    matrices = [np.zeros((3, 3)), np.eye(3), np.diag([0.0, 1.0, 1.0])]
+    for rank in (1, 2, 3):
+        points = rng.normal(size=(rank, 3))
+        matrices.append(points.T @ points)
+
+    for matrix in matrices:
+        expected = np.linalg.eigvalsh(matrix)[-1]
+        value = _largest_eigenvalue(np.tril(matrix), np.trace(matrix))
+        assert value == pytest.approx(expected, rel=1e-8, abs=1e-12)
+
+
+@pytest.mark.parametrize("radius", [-1.0, 8.0])
+def test_adaptive_direction_matches_centered_covariances(radius):
+    """Check the selected direction against independent double precision fits."""
+    rng = np.random.default_rng(12)
+    start = np.array([750.0, -235.0, 300.0], dtype=np.float32)
+    points = start + rng.normal(size=(80, 3)).astype(np.float32) * [5.0, 2.0, 1.0]
+    points = points.astype(np.float32)
+    distances = np.linalg.norm(points - start, axis=1)
+    ordered = points[np.argsort(distances)].astype(np.float64) - start
+    if radius > 0:
+        ordered = ordered[: np.count_nonzero(distances <= radius)]
+
+    # Recompute each covariance directly to check the incremental update.
+    scores = []
+    for size in range(3, len(ordered) + 1):
+        subset = ordered[:size]
+        centered = subset - subset.mean(axis=0)
+        a, b, c = np.linalg.eigvalsh(centered.T @ centered / size)
+        scores.append(c / (a + b) if a + b > 1e-6 * c else 0.0)
+
+    best = ordered[: np.argmax(scores) + 3].mean(axis=0)
+    expected = best / np.linalg.norm(best)
+    actual = cluster_direction(points, start, radius, True)
+    np.testing.assert_allclose(actual, expected, atol=1e-6)
+
+
+def test_adaptive_direction_nearly_symmetric_neighborhood():
+    """A nearly centered seven-point fit must not displace a better triple."""
+    start = np.array([66.03, 77.650696, 629.102], dtype=np.float32)
+    offsets = np.array(
+        [[0, 0], [0, -1], [-1, 0], [1, 0], [0, 1], [1, -1], [-1, 1]],
+        dtype=np.float32,
+    )
+
+    # Rounding leaves the seven-point mean just above the start in both
+    # coordinates. The three nearest points give the opposite direction.
+    points = np.tile(start, (len(offsets), 1))
+    points[:, :2] += np.where(offsets < 0, 0.37197876, 0.37200928) * offsets
+    expected = np.array([-1.0, -1.0, 0.0]) / np.sqrt(2.0)
+    result = cluster_direction(points, start, optimize=True)
+    np.testing.assert_allclose(result, expected, atol=1e-6)
+
+
 def test_cluster_direction_handles_duplicate_coordinates_during_optimization():
     """Coincident leading points must not divide by zero during optimization."""
     voxels = np.array(

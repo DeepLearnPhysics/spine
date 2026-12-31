@@ -16,6 +16,27 @@ from spine.post.base import PostBase
 __all__ = ["MatchProcessor"]
 
 
+@nb.njit(cache=True)
+def _is_strictly_increasing(index: np.ndarray) -> bool:
+    """Check sorted uniqueness without allocating a mask for every object.
+
+    Parameters
+    ----------
+    index : np.ndarray
+        One-dimensional array of voxel indexes.
+
+    Returns
+    -------
+    bool
+        Whether every index is greater than the preceding one.
+    """
+    for i in range(1, len(index)):
+        if index[i] <= index[i - 1]:
+            return False
+
+    return True
+
+
 class MatchProcessor(PostBase):
     """Does the matching between reconstructed and true objects."""
 
@@ -166,10 +187,7 @@ class MatchProcessor(PostBase):
         upstream provenance array arrives unsorted.
         """
         index = np.asarray(index, dtype=np.int64)
-        if len(index) < 2:
-            return index
-
-        if np.all(index[1:] > index[:-1]):
+        if _is_strictly_increasing(index):
             return index
 
         return np.unique(index)
@@ -362,10 +380,14 @@ class MatchProcessor(PostBase):
             else:
                 # If there are matches, order them by decreasing overlap
                 overlaps = ovl_matrix[i, match_idxs]
-                perm = np.argsort(overlaps)[::-1]
+                if len(match_idxs) > 1:
+                    perm = np.argsort(overlaps)[::-1]
+                    match_idxs = match_idxs[perm]
+                    overlaps = overlaps[perm]
+
                 s.is_matched = True
-                s.match_ids = match_idxs[perm].astype(np.int32, copy=False)
-                s.match_overlaps = overlaps[perm]
+                s.match_ids = match_idxs.astype(np.int32, copy=False)
+                s.match_overlaps = overlaps
 
                 best_idx = s.match_ids[0]
                 pairs.append((s, target_objs[best_idx]))

@@ -157,3 +157,21 @@ def test_match_processor_chamfer_distance_mode():
 
     assert result["particle_matches_r2t"] == [(reco, truth)]
     assert reco.match_overlaps[0] == pytest.approx(0.0)
+
+
+def test_matches_preserve_singleton_and_tied_overlaps():
+    """Return all targets in the same order as a descending overlap sort."""
+    sources = [make_obj() for _ in range(2)]
+    targets = [make_obj(is_truth=True) for _ in range(3)]
+    scores = np.array([[0, 0.25, 0], [0.5, 0.25, 0.5]], dtype=np.float32)
+    pairs, best = MatchProcessor.generate_matches(sources, targets, scores, scores > 0)
+
+    assert pairs[0][1] is targets[1]
+    assert pairs[1][1] is targets[2]
+    assert best == [0.25, 0.5]
+    np.testing.assert_array_equal(sources[0].match_ids, [1])
+    np.testing.assert_array_equal(sources[1].match_ids, [2, 0, 1])
+    np.testing.assert_array_equal(sources[1].match_overlaps, [0.5, 0.5, 0.25])
+    assert sources[0].match_ids.dtype == np.int32
+    scores[:] = 0
+    np.testing.assert_array_equal(sources[0].match_overlaps, [0.25])

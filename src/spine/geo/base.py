@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import numba as nb
 import numpy as np
 from scipy.spatial.distance import cdist
 
@@ -130,6 +131,7 @@ class Geometry(Box):
 
         # Load the charge detector boundaries
         self.tpc = TPCDetector(**tpc)
+        self._tpc_center_cache: tuple[np.ndarray, np.ndarray] | None = None
         lower = self.tpc.lower
         upper = self.tpc.upper
 
@@ -294,15 +296,28 @@ class Geometry(Box):
             (2, N_t) Pair of arrays: the first contains the list of
             contributing modules, the second of contributing tpcs.
         """
-        # Fetch the list of unique logical [module ID, tpc ID] pairs
+        # Multiple logical TPCs can map to the same physical chamber.
+        det_ids = self.tpc.det_ids
+        if (
+            sources.ndim == 2
+            and sources.shape[1] == 2
+            and sources.dtype in (np.int32, np.int64, np.float32, np.float64)
+        ):
+            occupied = _occupied_chambers(
+                sources, self.tpc.num_modules, self.tpc.num_chambers_per_module, det_ids
+            )
+            if occupied is not None:
+                # Row-major order matches the lexicographic order of np.unique.
+                return [
+                    ids.astype(sources.dtype, copy=False)
+                    for ids in np.nonzero(occupied)
+                ]
+
+        # Preserve the original handling of sentinels and non-integral IDs.
         sources = np.unique(sources, axis=0)
+        if det_ids is not None:
+            sources = np.unique(self.get_sources(sources), axis=0)
 
-        # If the logical TPCs differ from the physical TPCs, convert
-        if self.tpc.det_ids is not None:
-            sources = self.get_sources(sources)
-            sources = np.unique(sources, axis=0)
-
-        # Return as a list of physical [module ID, tpc ID] pairs
         return list(sources.T)
 
     def get_volume_index(
@@ -352,14 +367,28 @@ class Geometry(Box):
         np.ndarray
             (N) List of TPC indexes, one per input point
         """
-        # Get the TPC centers
-        centers = np.asarray([chamber.center for chamber in self.tpc.chambers])
+        # Calibration queries the same chambers for every particle. Compare
+        # their bounds because callers can edit the boundary arrays in place.
+        bounds = np.asarray([chamber.boundaries for chamber in self.tpc.chambers])
+        cache = self._tpc_center_cache
+        if cache is None or not np.array_equal(bounds, cache[0]):
+            centers = np.asarray([chamber.center for chamber in self.tpc.chambers])
+            self._tpc_center_cache = (bounds, centers)
+        else:
+            centers = cache[1]
 
-        # Compute the pair-wise distances between points and TPC centers
-        dists = cdist(points, centers)
+        # Limit the temporary distance matrix to 2.2 MiB for 70 ND-LAr TPCs.
+        # Keep all centers in each block to preserve the first match on ties.
+        block_size = 4096
+        if len(points) <= block_size:
+            return np.argmin(cdist(points, centers), axis=1)
 
-        # Return the closest center index as the closest centers
-        return np.argmin(dists, axis=1)
+        closest = np.empty(len(points), dtype=np.intp)
+        for start in range(0, len(points), block_size):
+            block = slice(start, start + block_size)
+            closest[block] = np.argmin(cdist(points[block], centers), axis=1)
+
+        return closest
 
     def get_closest_module(self, points: np.ndarray) -> np.ndarray:
         """For each point, find the ID of the closest module.
@@ -641,26 +670,40 @@ class Geometry(Box):
                 raise ValueError(
                     "Need to provide sources to make a source-based check."
                 )
-            contributors = self.get_contributors(sources)
-            if not allow_multi_module and len(np.unique(contributors[0])) > 1:
+
+            # Contributing chambers are ordered by module, then TPC.
+            modules, tpcs = self.get_contributors(sources)
+            if (
+                not allow_multi_module
+                and len(modules) > 1
+                and modules[0] != modules[-1]
+            ):
                 return False
 
             # Define the smallest box containing all contributing TPCs
             # TODO: this is not ideal, should check each source separately?
-            index = contributors[0] * self.tpc.num_chambers_per_module + contributors[1]
-            volume = self.merge_volumes(definition.volumes[index])
-            volumes = [volume]
+            index = modules * self.tpc.num_chambers_per_module + tpcs
+            if len(index) == 1:
+                volumes = [definition.volumes[index[0]]]
+            else:
+                volumes = [self.merge_volumes(definition.volumes[index])]
 
         else:
             volumes = definition.volumes
 
         # Loop over volumes, make sure the cloud is contained in at least one
         if summarize:
-            contained = False
-            for v in volumes:
-                if (points > v[:, 0]).all() and (points < v[:, 1]).all():
-                    contained = True
-                    break
+            if (
+                points.ndim == 2
+                and points.shape[1] == 3
+                and points.dtype in (np.float32, np.float64)
+            ):
+                contained = any(_inside_volume(points, v) for v in volumes)
+            else:
+                contained = any(
+                    (points > v[:, 0]).all() and (points < v[:, 1]).all()
+                    for v in volumes
+                )
         else:
             contained = np.zeros(len(points), dtype=bool)
             for v in volumes:
@@ -845,3 +888,68 @@ class Geometry(Box):
         volume[:, 1] = np.max(volumes, axis=0)[:, 1]
 
         return volume
+
+
+@nb.njit(cache=True)
+def _occupied_chambers(
+    sources: np.ndarray, num_modules: int, num_tpcs: int, det_ids: np.ndarray | None
+) -> np.ndarray | None:
+    """Mark contributing physical chambers in one pass over point sources.
+
+    Parameters
+    ----------
+    sources : np.ndarray
+        (N, 2) Array of module and logical TPC IDs.
+    num_modules : int
+        Number of detector modules.
+    num_tpcs : int
+        Number of physical chambers per module.
+    det_ids : np.ndarray, optional
+        Physical chamber ID for each logical TPC.
+
+    Returns
+    -------
+    np.ndarray or None
+        Boolean occupancy by module and chamber, or None for source labels
+        that require the general unique-pair lookup.
+    """
+    occupied = np.zeros((num_modules, num_tpcs), dtype=np.bool_)
+    num_logical = num_tpcs if det_ids is None else len(det_ids)
+    for i in range(len(sources)):
+        module, tpc = sources[i, 0], sources[i, 1]
+        if not (0 <= module < num_modules and 0 <= tpc < num_logical):
+            return None
+        if int(module) != module or int(tpc) != tpc:
+            return None
+
+        chamber = int(tpc) if det_ids is None else det_ids[int(tpc)]
+        if not 0 <= chamber < num_tpcs:
+            return None
+
+        occupied[int(module), chamber] = True
+
+    return occupied
+
+
+@nb.njit(cache=True)
+def _inside_volume(points: np.ndarray, volume: np.ndarray) -> bool:
+    """Check strict box containment, stopping at the first outside point.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        (N, 3) Array of point coordinates.
+    volume : np.ndarray
+        (3, 2) Lower and upper bounds along each axis.
+
+    Returns
+    -------
+    bool
+        True if every point lies strictly between the bounds on every axis.
+    """
+    for i in range(len(points)):
+        for j in range(3):
+            if not volume[j, 0] < points[i, j] < volume[j, 1]:
+                return False
+
+    return True

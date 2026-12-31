@@ -390,3 +390,47 @@ def test_calibration_processor_updates_field_corrected_points(monkeypatch, fake_
     assert np.allclose(particle.ppn_points, [[4.25, 0.0, 0.0], [5.25, 0.0, 0.0]])
     assert np.allclose(interaction.points, expected_points)
     assert np.allclose(interaction.vertex, [3.5, 0.0, 0.0])
+
+
+@pytest.mark.parametrize(
+    "tracking, mixed, calls", [(False, False, 2), (True, False, 3), (False, True, 3)]
+)
+def test_calibration_particle_grouping(monkeypatch, fake_geo, tracking, mixed, calls):
+    """Preserve particle order, per-TPC gain and unassigned charge."""
+    monkeypatch.setattr(manager_mod.GeoManager, "get_instance", lambda: fake_geo)
+    sizes = []
+    lookup = fake_geo.get_closest_tpc_indexes
+
+    def record_lookup(points):
+        sizes.append(len(points))
+        return lookup(points)
+
+    monkeypatch.setattr(fake_geo, "get_closest_tpc_indexes", record_lookup)
+    processor = CalibrationProcessor(do_tracking=tracking, gain={"gain": [2.0, 3.0]})
+    points = np.array([[1, 0, 0], [8, 0, 0], [2, 0, 0], [9, 0, 0]], dtype=np.float32)
+    charge = np.array([10, 20, 30, 40], dtype=np.float32)
+    particles = [
+        RecoParticle(
+            index=idx, points=points[idx], depositions_q=charge[idx], shape=TRACK_SHP
+        )
+        for idx in (np.array([3, 0]), np.array([2]))
+    ]
+    if mixed:
+        particles[1].set_precision(8)
+
+    interaction = RecoInteraction(index=np.array([0, 2, 3]))
+    data = dict(
+        points=points,
+        depositions_q=charge,
+        depositions=charge.copy(),
+        reco_particles=particles,
+        reco_interactions=[interaction],
+    )
+    processor.process(data)
+
+    assert len(sizes) == calls
+    np.testing.assert_array_equal(data["depositions"], [20, 60, 60, 120])
+    np.testing.assert_array_equal(particles[0].depositions, [120, 20])
+    np.testing.assert_array_equal(particles[1].depositions, [60])
+    np.testing.assert_array_equal(interaction.depositions, [20, 60, 120])
+    np.testing.assert_array_equal(charge, [10, 20, 30, 40])

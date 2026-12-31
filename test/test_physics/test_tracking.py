@@ -201,3 +201,32 @@ def test_step_segments_handle_zero_direction_and_backward_remainder():
         points, 1.5, points[0], method="step", anchor_point=False, min_count=0
     )
     assert len(segments[0]) == 1
+
+
+@pytest.mark.parametrize("method", ["step", "step_next"])
+def test_stepping_preserves_input_order_and_distance_ties(method):
+    """Keep points on the radius and step toward the first equidistant hit."""
+    points = np.array([[0, 0, 0], [3, 0, 0], [0, 3, 0], [2, 0, 0]], dtype=np.float32)
+    segments, directions, lengths = get_track_segments(points, 2.0, points[0], method)
+    assert len(segments) == 2
+    np.testing.assert_array_equal(segments[0], [0, 3])
+    np.testing.assert_array_equal(segments[1], [1])
+    np.testing.assert_array_equal(directions, [[1, 0, 0], [1, 0, 0]])
+    np.testing.assert_array_equal(lengths, [2, 1])
+
+
+def test_step_next_preserves_empty_steps_across_gaps():
+    """Maintain the full distance across a gap with no nearby charge."""
+    points = np.array([[0, 0, 0], [7, 0, 0]], dtype=np.float32)
+    segments, _, lengths = get_track_segments(points, 2.0, points[0], "step_next")
+    assert [s.tolist() for s in segments] == [[0], [], [], [1]]
+    np.testing.assert_array_equal(lengths, [2, 2, 2, 1])
+
+
+def test_bin_pca_aligns_local_axes_with_the_whole_track():
+    """Local PCA sign choices should not reverse individual segments."""
+    x = np.arange(40, dtype=np.float32)
+    points = np.column_stack((np.cos(x), x, np.sin(x)))
+    _, dirs, lengths = get_track_segments(points, 5.0, method="bin_pca", min_count=1)
+    assert np.all(dirs[:, 1] * dirs[0, 1] > 0)
+    assert np.all(lengths > 0)
