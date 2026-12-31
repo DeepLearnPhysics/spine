@@ -348,6 +348,8 @@ def test_unwrap_scalar_tensor_batch_multi_volume(monkeypatch):
     np.testing.assert_array_equal(result["scores"][0].features, [1.0, 2.0])
     np.testing.assert_array_equal(result["scores"][1].features, [3.0, 4.0])
 
+    assert not np.shares_memory(result["scores"][0].features, scores.data)
+
     scores.coord_cols = np.asarray([0])
     with pytest.raises(ValueError, match="cannot carry coordinates"):
         Unwrapper()({"index": [0, 1], "meta": meta, "scores": scores})
