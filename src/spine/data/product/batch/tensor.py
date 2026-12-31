@@ -372,7 +372,17 @@ class TensorBatch(BatchBase):
             column for column in range(data.shape[1]) if column not in excluded
         ]
         coords = None if not len(coord_cols) else data[:, coord_cols]
-        features = data[:, feature_cols]
+
+        # A contiguous feature block can be copied row by row instead of
+        # gathering every column separately from a wide embedding matrix.
+        if (
+            isinstance(data, np.ndarray)
+            and feature_cols
+            and feature_cols[-1] - feature_cols[0] + 1 == len(feature_cols)
+        ):
+            features = data[:, feature_cols[0] : feature_cols[-1] + 1].copy()
+        else:
+            features = data[:, feature_cols]
 
         return TensorData(features, coords, meta=meta, schema=self.schema)
 

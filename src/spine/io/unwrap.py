@@ -251,55 +251,49 @@ class Unwrapper:
             raise ValueError(
                 "One-dimensional tensor products cannot carry coordinates."
             )
-        coord_groups = None
-        if data.coord_cols is not None:
-            coord_groups = np.asarray(data.coord_cols).reshape(-1, 3)
+        coord_cols = np.asarray(
+            () if data.coord_cols is None else data.coord_cols, dtype=np.int64
+        )
+        coord_groups = coord_cols.reshape(-1, 3)
+        if data.data.ndim > 1:
+            excluded = set(coord_cols.tolist())
+            if data.has_batch_col:
+                excluded.add(data.batch_col)
+            feature_cols = [
+                col for col in range(data.data.shape[1]) if col not in excluded
+            ]
 
         for batch_id in range(batch_size):
-            tensor_list = []
+            # Physical volumes occupy consecutive rows. Translate each volume
+            # in place, then read one event slice without concatenating copies.
+            first = batch_id * self.num_volumes
+            last = first + self.num_volumes
             for volume_id in range(self.num_volumes):
-                idx = batch_id * self.num_volumes + volume_id
-                tensor = data[idx]
+                tensor = data[first + volume_id]
                 if not isinstance(tensor, np.ndarray):
                     raise TypeError(
                         "Multi-volume tensor unwrapping with geometry translation "
                         "requires a numpy-backed TensorBatch."
                     )
 
-                # Translate secondary volumes into the reference module frame
-                if volume_id > 0 and coord_groups is not None:
+                if volume_id > 0 and len(coord_groups):
                     for cols in coord_groups:
-                        coord_cols = np.asarray(cols, dtype=np.int64)
-                        translated_coords = self.geo.translate(
-                            tensor[:, coord_cols],
-                            0,
-                            volume_id,
-                            1.0 / meta[batch_id].size,
+                        tensor[:, cols] = self.geo.translate(
+                            tensor[:, cols], 0, volume_id, 1.0 / meta[batch_id].size
                         )
-                        tensor[:, coord_cols] = translated_coords
-                tensor_list.append(tensor)
 
-            # Merge volumes and recover logical coordinate/feature matrices
-            packed = np.concatenate(tensor_list)
+            packed = data.data[data.edges[first] : data.edges[last]]
             event_meta = None if data.meta is None else data.meta[batch_id]
 
             # Scalar feature batches remain one-dimensional after volumes are
             # merged. Preserve that event representation just as `event()`
             # does in the single-volume path.
             if packed.ndim == 1:
-                tensors.append(TensorData(packed, meta=event_meta, schema=data.schema))
+                tensors.append(
+                    TensorData(packed.copy(), meta=event_meta, schema=data.schema)
+                )
                 continue
 
-            coord_cols = np.asarray(
-                () if data.coord_cols is None else data.coord_cols,
-                dtype=np.int64,
-            )
-            excluded = set(coord_cols.tolist())
-            if data.has_batch_col:
-                excluded.add(data.batch_col)
-            feature_cols = [
-                column for column in range(packed.shape[1]) if column not in excluded
-            ]
             coords = None if len(coord_cols) == 0 else packed[:, coord_cols]
 
             # Rebuild one self-describing tensor for the logical event
