@@ -283,3 +283,16 @@ def test_torch_tensor_batch_paths_and_mixed_backend_rejection():
         TensorBatch.from_data_list(
             [TensorData(np.asarray([1.0])), TensorData(torch.tensor([2.0]))]
         )
+
+
+@pytest.mark.parametrize("coords", [[0, 1, 2], [1, 3, 5], [0, 1, 4]])
+def test_event_feature_blocks_preserve_order_and_ownership(coords):
+    """Packed columns may be contiguous or interleaved around coordinates."""
+    packed = np.arange(32, dtype=np.float32).reshape(4, 8)
+    batch = TensorBatch(packed, counts=[1, 0, 3], coord_cols=np.asarray(coords))
+    columns = [i for i in range(8) if i not in coords]
+    for i in range(3):
+        event = batch.event(i)
+        np.testing.assert_array_equal(event.features, batch[i][:, columns])
+        np.testing.assert_array_equal(event.coordinate_data, batch[i][:, coords])
+        assert not np.shares_memory(event.features, packed)
