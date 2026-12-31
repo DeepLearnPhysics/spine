@@ -319,7 +319,7 @@ def test_build_truth_particles_without_visible_representative(
             particles,
             np.array([0], dtype=int),
             None,
-            np.array([1], dtype=int),
+            np.array([False]),
         )
         is None
     )
@@ -500,3 +500,14 @@ def test_load_particle_requires_matching_deposition_arrays(points):
 
     with pytest.raises(ValueError, match="Geant4 truth particles"):
         builder._load_truth([truth], points_g4=points)
+
+
+def test_truth_group_indexes():
+    """Preserve voxel order and skip unassigned labels without allocating by ID."""
+    group = ParticleBuilder._group_indexes
+    assert group(np.empty(0, dtype=int)) == {}
+    arrays = group(np.array([100000000, -1, 4, 4, 100000000, 4]))
+    assert list(arrays) == [4, 100000000]
+    np.testing.assert_array_equal(arrays[4], [2, 3, 5])
+    np.testing.assert_array_equal(arrays[100000000], [0, 4])
+    assert arrays[4].dtype == np.int32

@@ -330,3 +330,33 @@ def test_load_match_pairs_handles_matched_and_unmatched_objects():
     assert result["fragment_matches_r2t"][1] == (unmatched, None)
     assert result["fragment_matches_r2t_overlap"][0] == pytest.approx(0.75)
     assert result["fragment_matches_r2t_overlap"][1] == -1.0
+
+
+def test_source_conversion_preserves_precision_and_custom_objects(meta_cm):
+    """Match scalar conversion for mixed units, precision and particle types."""
+    from copy import deepcopy
+
+    from spine.data.larcv.neutrino import Neutrino
+
+    meta_cm.lower[:] = [-0.5, -100.0, 3.3]
+    meta_cm.size[:] = [0.3, 0.4, 0.5]
+    sources = [Particle(units="px") for _ in range(3)]
+    sources[0].set_precision(8)
+    for i, particle in enumerate(sources):
+        for attr in particle._global_units_attrs:
+            setattr(particle, attr, np.array([i + 0.2, 3.5, 12345.6789]))
+
+    sources.extend([Particle(units="cm"), Neutrino(units="px")])
+    expected = deepcopy(sources)
+    for obj in expected:
+        if obj.units == "px":
+            obj.to_cm(meta_cm)
+
+    BuildManager._convert_sources(sources, meta_cm)
+    BuildManager._convert_sources(sources, meta_cm)
+    for obj, ref in zip(sources, expected):
+        assert obj.units == ref.units == "cm"
+        for attr in obj._global_units_attrs:
+            value, target = getattr(obj, attr), getattr(ref, attr)
+            np.testing.assert_array_equal(value, target)
+            assert np.asarray(value).dtype == np.asarray(target).dtype

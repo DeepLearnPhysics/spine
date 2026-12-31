@@ -9,6 +9,7 @@ from typing import Any, ClassVar
 import numpy as np
 
 from spine.data import ClusterLabelData, TensorData
+from spine.data.larcv.particle import Particle
 
 from .fragment import FragmentBuilder
 from .interaction import InteractionBuilder
@@ -295,11 +296,46 @@ class BuildManager:
             for key in ["particles", "neutrinos"]:
                 if key in sources:
                     update[key] = sources[key]
-                    for obj in sources[key]:
-                        if obj.units != self.units:
-                            obj.to_cm(meta)
+                    self._convert_sources(sources[key], meta)
 
         return update
+
+    @staticmethod
+    def _convert_sources(objects: Sequence[Any], meta: Any) -> None:
+        """Convert source positions from pixels to centimeters in place.
+
+        Parameters
+        ----------
+        objects : Sequence
+            Event particles or neutrinos, possibly already in centimeters.
+        meta : Meta
+            Rasterization metadata for this event.
+        """
+        # Only plain LArCV particles have the same position-only conversion.
+        # Preserve custom conversions for derived objects and neutrinos.
+        particles = []
+        for obj in objects:
+            if obj.units != "cm":
+                if type(obj) is Particle:
+                    particles.append(obj)
+                else:
+                    obj.to_cm(meta)
+
+        if not particles:
+            return
+
+        # Keep different precisions separate so rounding matches scalar calls.
+        for attr in Particle._global_units_attrs:
+            batches = defaultdict(list)
+            for particle in particles:
+                batches[getattr(particle, attr).dtype].append(particle)
+            for batch in batches.values():
+                coords = np.asarray([getattr(p, attr) for p in batch])
+                for particle, position in zip(batch, meta.to_cm(coords)):
+                    setattr(particle, attr, position.copy())
+
+        for particle in particles:
+            particle.units = "cm"
 
     @staticmethod
     def _primary_feature(tensor: TensorData) -> np.ndarray:
