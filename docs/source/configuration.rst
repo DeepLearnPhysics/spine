@@ -146,6 +146,21 @@ corresponding dataset ``augment`` block, and a calibrator nested in a
 calibration processor each resolve to the class listed in their package API
 page.
 
+Transferring large particle collections
+---------------------------------------
+
+For simulations with many truth particles, set
+``io.loader.compact_particles: true`` to pack vector fields by column when
+sending particle lists from loader workers to the main process. This option
+defaults to ``false`` and has no effect with ``num_workers: 0``. It preserves
+event order and the usual particle list interface. On disk formats are
+unchanged.
+
+Use this option for independently owned particle records. The restored
+vectors are disjoint views of event arrays. Keeping one particle can retain
+the underlying buffers for its event. Lists with fewer than 128 entries or
+mixed particle types or precisions use ordinary serialization.
+
 Finding a setting
 -----------------
 

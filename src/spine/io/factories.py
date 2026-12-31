@@ -28,11 +28,17 @@ __all__ = [
 
 def _initialize_loader_worker(
     worker_id: int,
-    geo: Mapping[str, Any],
+    geo: Mapping[str, Any] | None,
     worker_init_fn: Callable[[int], None] | None = None,
+    compact_particles: bool = False,
 ) -> None:
-    """Initialize process-local geometry before optional caller setup."""
-    GeoManager.initialize_or_get(**geo)
+    """Initialize worker geometry and particle transfer before caller setup."""
+    if geo is not None:
+        GeoManager.initialize_or_get(**geo)
+    if compact_particles:
+        from .transfer import enable_particle_transfer
+
+        enable_particle_transfer()
     if worker_init_fn is not None:
         worker_init_fn(worker_id)
 
@@ -108,6 +114,7 @@ def loader_factory(
     rank: int | None = None,
     geo: Mapping[str, Any] | None = None,
     worker_init_fn: Callable[[int], None] | None = None,
+    compact_particles: bool = False,
     **kwargs: Any,
 ) -> Any:
     """Instantiate a PyTorch ``DataLoader`` from configuration.
@@ -144,6 +151,10 @@ def loader_factory(
     worker_init_fn : callable, optional
         Caller-provided worker initializer. When geometry is configured, it is
         called after the worker geometry singleton has been initialized.
+    compact_particles : bool, default False
+        Pack large LArCV particle lists by field during worker transfer.
+        Reconstructed vectors are disjoint views into the event arrays.
+        Has no effect when loading in the main process.
     **kwargs : dict
         Extra keyword arguments forwarded to ``torch.utils.data.DataLoader``.
 
@@ -161,9 +172,11 @@ def loader_factory(
     # the current process here as well as every worker process below.
     if geo is not None:
         GeoManager.initialize_or_get(**geo)
+    if geo is not None or compact_particles:
         worker_init_fn = partial(
             _initialize_loader_worker,
-            geo=dict(geo),
+            geo=dict(geo) if geo is not None else None,
+            compact_particles=compact_particles,
             worker_init_fn=worker_init_fn,
         )
 
