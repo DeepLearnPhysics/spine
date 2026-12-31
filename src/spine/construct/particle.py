@@ -310,8 +310,11 @@ class ParticleBuilder(BuilderBase):
             )
             if np.any(particle_primary_ids > -1):
                 primary_ids = particle_primary_ids
-        visible_ids = np.unique(label_tensor.particle_indexes).astype(int)
-        visible_ids = visible_ids[visible_ids > -1]
+        # Mark visible fragments once, ignoring unassigned voxels.
+        ids = label_tensor.particle_indexes
+        visible = np.zeros(len(particles), dtype=bool)
+        valid = (ids >= 0) & (ids < len(particles))
+        visible[ids[valid].astype(int)] = True
 
         # Prepare fragment associations, if they were built
         fragment_group_ids = np.empty(0, dtype=np.int64)
@@ -322,9 +325,16 @@ class ParticleBuilder(BuilderBase):
 
         # Loop over the true *visible* particle instance groups
         truth_particles = []
-        group_labels = label_tensor.group_ids
-        unique_group_ids = np.unique(group_labels).astype(int)
-        valid_group_ids = unique_group_ids[unique_group_ids > -1]
+        # Index each table once. Only the original label tensor determines
+        # which particles exist, even when an auxiliary view has extra IDs.
+        groups = self._group_indexes(label_tensor.group_ids)
+        members = self._group_indexes(group_ids)
+        if label_adapt_tensor is not None:
+            adapted = self._group_indexes(label_adapt_tensor.group_ids)
+        if label_g4_tensor is not None:
+            geant4 = self._group_indexes(label_g4_tensor.group_ids)
+
+        valid_group_ids = np.asarray(list(groups), dtype=int)
         for i, group_id in enumerate(valid_group_ids):
             # Load the MC particle information
             if group_id >= len(particles):
@@ -338,9 +348,9 @@ class ParticleBuilder(BuilderBase):
             # Identify the retained primary fragment in the group. This is used
             # for reconstruction-facing geometry, while the group progenitor
             # above continues to provide genealogy and physics metadata.
-            group_index = np.where(group_ids == group_id)[0]
+            group_index = members.get(group_id, np.empty(0, dtype=np.int32))
             representative_id = self._truth_group_representative(
-                particles, group_index, primary_ids, visible_ids
+                particles, group_index, primary_ids, visible
             )
 
             # Override the index of the particle and its group, but preserve it
@@ -389,7 +399,7 @@ class ParticleBuilder(BuilderBase):
             particle.is_primary = bool(particle.interaction_primary > 0)
 
             # Update the particle with its long-form attributes
-            index = np.where(group_labels == group_id)[0].astype(np.int32, copy=False)
+            index = groups[group_id]
             particle.index = index
             particle.points = points_label[index]
             particle.depositions = depositions_label[index]
@@ -406,10 +416,7 @@ class ParticleBuilder(BuilderBase):
                         "Points and depositions must be provided to build "
                         "adapted truth particles."
                     )
-                adapted_groups = label_adapt_tensor.group_ids
-                index_adapt = np.where(adapted_groups == group_id)[0].astype(
-                    np.int32, copy=False
-                )
+                index_adapt = adapted.get(group_id, np.empty(0, dtype=np.int32))
                 particle.index_adapt = index_adapt
                 particle.points_adapt = points[index_adapt]
                 particle.depositions_adapt = depositions[index_adapt]
@@ -422,10 +429,7 @@ class ParticleBuilder(BuilderBase):
                         "Geant4 points and depositions must be provided if "
                         "label_g4_tensor is given."
                     )
-                g4_groups = label_g4_tensor.group_ids
-                index_g4 = np.where(g4_groups == group_id)[0].astype(
-                    np.int32, copy=False
-                )
+                index_g4 = geant4.get(group_id, np.empty(0, dtype=np.int32))
                 particle.index_g4 = index_g4
                 particle.points_g4 = points_g4[index_g4]
                 particle.depositions_g4 = depositions_g4[index_g4]
@@ -642,14 +646,34 @@ class ParticleBuilder(BuilderBase):
         return truth_particles
 
     @staticmethod
+    def _group_indexes(labels: np.ndarray) -> dict[int, np.ndarray]:
+        """Group row indexes by nonnegative particle group ID.
+
+        Parameters
+        ----------
+        labels : np.ndarray
+            One group ID per voxel or source particle.
+
+        Returns
+        -------
+        dict
+            Row indexes in input order, keyed by increasing group ID.
+            Storage scales with the row count even for sparse IDs.
+        """
+        order = np.argsort(labels, kind="stable")
+        ids, starts = np.unique(labels[order], return_index=True)
+        rows = np.split(order.astype(np.int32), starts[1:])
+        return {int(group): index for group, index in zip(ids, rows) if group >= 0}
+
+    @staticmethod
     def _truth_group_representative(
         particles: list[Any],
         group_index: np.ndarray,
         primary_ids: np.ndarray | None,
-        visible_ids: np.ndarray,
+        visible: np.ndarray,
     ) -> int | None:
         """Select the retained primary fragment which represents a truth group."""
-        visible_index = np.intersect1d(group_index, visible_ids, assume_unique=False)
+        visible_index = group_index[visible[group_index]]
         if len(visible_index) == 0:
             return None
 
