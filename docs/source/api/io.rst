@@ -600,6 +600,7 @@ Tools for dataset preparation, augmentation, collation, and sampling.
    sample
    augment
    overlay
+   transfer
    unwrap
    factories
 
